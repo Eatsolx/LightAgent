@@ -2,7 +2,7 @@
 
 按 **⌥ 空格**，在当前应用上方打开 AI 小窗。再按一次收起。LightAgent 是一个使用原生 Liquid Glass 的 macOS 菜单栏应用，直接复用本机 OpenCode 的模型、登录状态和会话。
 
-<img src="Docs/Images/compact.png" alt="LightAgent 输入小窗，当前模型为 GPT-6 Luna，无思考" width="588">
+<img src="Docs/Images/overview.png" alt="LightAgent 半透明置顶小窗，显示 GPT-6 Luna 对「你是谁」的回答" width="626">
 
 ## 安装
 
