@@ -1,0 +1,23 @@
+{
+  "fill": {
+    "solid": "srgb:0.96500,0.96500,0.97700,1.00000"
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "image-name": "LightAgentMark.svg",
+          "name": "LightAgent",
+          "glass": false,
+          "position": {
+            "scale": 0.69,
+            "translation-in-points": [0, 0]
+          }
+        }
+      ],
+      "shadow": { "kind": "neutral", "opacity": 0.10 },
+      "translucency": { "enabled": false, "value": 0.00 }
+    }
+  ],
+  "supported-platforms": { "squares": "shared" }
+}

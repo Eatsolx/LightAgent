@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="vendor/katex.min.css">
+  <link rel="stylesheet" href="transcript.css">
+  <script defer src="vendor/katex.min.js"></script>
+  <script defer src="vendor/markdown-it.min.js"></script>
+  <script defer src="markdown-selection.js"></script>
+  <script defer src="markdown.js"></script>
+  <script defer src="transcript.js"></script>
+  <title>LightAgent</title>
+</head>
+<body>
+  <button type="button" id="earlier" hidden>载入更早的消息</button>
+  <main id="messages" role="log" aria-label="对话"></main>
+  <div id="activity" role="status" hidden><span class="dots"><i></i><i></i><i></i></span><span id="phase"></span></div>
+  <button type="button" id="bottom" aria-label="回到最新消息" hidden>
+    <svg viewBox="0 0 16 16"><path d="M8 2.5v11m-4.8-5L8 13.4l4.8-4.9"/></svg>
+  </button>
+</body>
+</html>

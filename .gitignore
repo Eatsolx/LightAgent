@@ -1,0 +1,33 @@
+# Swift Package Manager, Xcode and packaged applications
+/.build/
+/.swiftpm/
+/dist/
+*.app/
+*.dSYM/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+
+# Local settings, logs and signing material
+.DS_Store
+.env
+.env.*
+*.local
+*.log
+*.p12
+*.p8
+*.pem
+*.key
+*.mobileprovision
+*.provisionprofile
+
+# Local OpenCode state and credentials
+.opencode/
+service.json
+auth.json
+opencode.db*
+
+# Tool caches
+__pycache__/
+*.pyc
+node_modules/
