@@ -89,7 +89,6 @@ struct PanelView: View {
             if before != nil && after == nil { assistant.focusID += 1 }
         }
         .onChange(of: assistant.expanded) { if !assistant.expanded { transcriptHeight = 0 } }
-        .onChange(of: assistant.translation.requestID) { if translating { transcriptHeight = 0 } }
     }
 
     private func showing(_ menu: Assistant.Popover) -> Binding<Bool> {
@@ -120,11 +119,6 @@ struct PanelView: View {
                 .help("自动识别中英文，或手动选择目标语言")
                 .popover(isPresented: showing(.language)) { LanguagePicker(assistant: assistant) }
                 Spacer(minLength: 4)
-                SymbolButton("eraser", "清空翻译") {
-                    assistant.translation.clear()
-                    assistant.selectionHint = nil
-                    assistant.focusID += 1
-                }
             } else {
                 HStack(spacing: 3) {
                     BrandMark().padding(.leading, 5).padding(.trailing, 4)
@@ -136,12 +130,22 @@ struct PanelView: View {
                 .frame(height: 52)
                 .overlay(WindowHandle())
                 .help(chat.directory.map { "\(chat.title ?? "LightAgent")\n\($0)" } ?? "LightAgent · OpenCode")
-                SymbolButton("clock.arrow.circlepath", "历史会话  ⌘K") { assistant.popover = .history }
-                    .disabled(chat.submitting)
-                    .popover(isPresented: showing(.history)) { SessionBrowser(assistant: assistant) }
-                SymbolButton("square.and.pencil", "新对话  ⌘N", action: assistant.newChat)
-                    .disabled(chat.submitting)
             }
+            SymbolButton("clock.arrow.circlepath", translating ? "翻译历史  ⌘K" : "历史会话  ⌘K") {
+                assistant.popover = .history
+            }
+            .disabled(!translating && chat.submitting)
+            .popover(isPresented: showing(.history)) {
+                if translating {
+                    TranslationBrowser(assistant: assistant)
+                } else {
+                    SessionBrowser(assistant: assistant)
+                }
+            }
+            SymbolButton(
+                "square.and.pencil", translating ? "新翻译会话  ⌘N" : "新对话  ⌘N", action: assistant.newConversation
+            )
+            .disabled(!translating && chat.submitting)
             Divider().frame(height: 15).padding(.horizontal, 5)
             SymbolButton(
                 assistant.pinned ? "pin.fill" : "pin",
@@ -183,7 +187,7 @@ struct PanelView: View {
     private var composer: some View {
         let placeholder =
             assistant.editingID != nil ? "修改消息…" : translating ? "输入或粘贴要翻译的文字…" : (chat.id == nil ? "问点什么…" : "继续提问…")
-        let identity = (translating ? "translate" : chat.id ?? "compose") + (assistant.editingID ?? "")
+        let identity = (translating ? assistant.translation.id : chat.id ?? "compose") + (assistant.editingID ?? "")
         return VStack(spacing: 5) {
             if assistant.editingID != nil {
                 HStack(spacing: 6) {
@@ -282,6 +286,8 @@ struct PanelView: View {
                 .buttonStyle(QuietButton())
                 .help("翻译  ⌘T · 全局划词翻译  ⌥⇧空格")
                 .fixedSize()
+            } else if assistant.running && assistant.canSubmit {
+                SymbolButton("stop.fill", "停止当前会话中的翻译", size: 12, action: assistant.stop)
             }
             submitButton.padding(.leading, 6)
         }
@@ -290,14 +296,15 @@ struct PanelView: View {
     }
 
     private var submitButton: some View {
-        let running = assistant.running
-        let enabled = running ? translating || (!chat.submitting && !chat.stopping) : assistant.canSubmit
-        let title = running ? "停止" : (translating ? "翻译" : "发送")
+        let canSubmit = assistant.canSubmit
+        let showStop = assistant.running && !canSubmit
+        let enabled = showStop ? translating || (!chat.submitting && !chat.stopping) : canSubmit
+        let title = showStop ? (translating ? "停止当前会话中的翻译" : "停止") : (translating ? "翻译" : "发送")
         return Button {
-            if running { assistant.stop() } else { assistant.submit() }
+            if showStop { assistant.stop() } else { assistant.submit() }
         } label: {
-            Image(systemName: running ? "stop.fill" : "arrow.up")
-                .font(.system(size: running ? 12 : 15, weight: .bold))
+            Image(systemName: showStop ? "stop.fill" : "arrow.up")
+                .font(.system(size: showStop ? 12 : 15, weight: .bold))
                 .foregroundStyle(enabled ? .white : Color.primary.opacity(0.40))
                 .frame(width: 32, height: 32)
                 .background {
@@ -307,7 +314,7 @@ struct PanelView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
-        .help(running ? title : "\(title)  ↩ · 换行  ⇧↩")
+        .help(showStop ? title : "\(title)  ↩ · 换行  ⇧↩")
         .disabled(!enabled)
         .animation(.easeOut(duration: 0.14), value: enabled)
     }

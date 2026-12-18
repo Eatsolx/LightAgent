@@ -16,7 +16,10 @@ final class Assistant {
     enum Popover { case history, models, effort, language }
     let client: OpenCodeClient
     let chat: Conversation
-    let translation: Translation
+    // The front thread is active. Keep its draft and in-flight requests when
+    // switching back to chat or opening another translation.
+    private(set) var translations: [Translation]
+    var translation: Translation { translations[0] }
     var mode: Mode = .chat
     var popover: Popover?
     var selectionHint: String?
@@ -39,7 +42,7 @@ final class Assistant {
         self.defaults = defaults
         self.pinned = defaults.object(forKey: "pinned") as? Bool ?? true
         self.chat = Conversation(client: client, defaults: defaults)
-        self.translation = Translation(client: client)
+        self.translations = [Translation(client: client)]
         chat.model = preferredChatModel()
         translation.model = storedModel("translationModel") ?? .luna
         translation.target = TranslationTarget(rawValue: defaults.string(forKey: "target") ?? "") ?? .automatic
@@ -64,7 +67,7 @@ final class Assistant {
     }
     var error: String? { (isTranslation ? translation.error : chat.error) ?? connectionError }
     var canSubmit: Bool {
-        !running && (isTranslation || (!chat.loading && !chat.loadFailed)) && selectedModel != nil
+        (isTranslation || (!chat.running && !chat.loading && !chat.loadFailed)) && selectedModel != nil
             && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -126,8 +129,8 @@ final class Assistant {
         defaults.set(target.rawValue, forKey: "target")
         guard target != translation.target else { return }
         translation.target = target
-        if translation.hasTimeline, translation.composer.editingID == nil, translation.draft.isEmpty {
-            translate(translation.source)
+        if let id = translation.sourceID, translation.composer.editingID == nil, translation.draft.isEmpty {
+            translate(translation.source, replacing: id)
         }
     }
 
@@ -137,8 +140,9 @@ final class Assistant {
         popover = nil
         if isTranslation {
             let text = translation.draft
+            let edited = translation.composer.editingID
             translation.composer.consume()
-            translate(text)
+            translate(text, replacing: edited)
         } else {
             chat.send()
         }
@@ -151,10 +155,8 @@ final class Assistant {
 
     func messageAction(_ action: MessageAction, id: String, key: String) {
         if isTranslation {
-            guard action == .edit, key == translation.requestID.uuidString,
-                id == translation.sourceID, translation.canEdit
-            else { return }
-            translation.composer.edit(id, text: translation.source)
+            guard action == .edit, key == translation.id, translation.canEdit else { return }
+            translation.edit(id)
         } else {
             guard key == chat.id, chat.canBranch else { return }
             switch action {
@@ -169,6 +171,10 @@ final class Assistant {
     func cancelEdit() {
         if isTranslation { translation.composer.cancelEdit() } else { chat.cancelEdit() }
         focusID += 1
+    }
+
+    func newConversation() {
+        if isTranslation { newTranslation() } else { newChat() }
     }
 
     func newChat() {
@@ -201,24 +207,57 @@ final class Assistant {
         focusID += 1
     }
 
-    func translateSelection(_ selection: String) {
+    func newTranslation() {
+        if !translation.isEmpty {
+            let next = Translation(client: client)
+            next.model = translation.model
+            next.target = translation.target
+            translations.insert(next, at: 0)
+        }
+        focusTranslation()
+    }
+
+    func openTranslation(_ id: String) {
+        guard let index = translations.firstIndex(where: { $0.id == id }) else { return }
+        if index != 0 {
+            let previous = translations.remove(at: index)
+            // An untouched new thread has no history to return to.
+            if translation.isEmpty {
+                translations[0] = previous
+            } else {
+                translations.insert(previous, at: 0)
+            }
+        }
+        focusTranslation()
+    }
+
+    func clearTranslation() {
+        translation.clear()
+        focusTranslation()
+    }
+
+    private func focusTranslation() {
+        mode = .translation
         popover = nil
         selectionHint = nil
-        mode = .translation
+        focusID += 1
+    }
+
+    func translateSelection(_ selection: String) {
+        focusTranslation()
         // A manual override for the previous text shouldn't reverse the
         // direction of a new selection, even in the same window.
         translation.target = .automatic
         translation.composer.cancelEdit()
         if translation.draft == selection { translation.draft = "" }
         translate(selection)
-        focusID += 1
     }
 
-    private func translate(_ text: String) {
+    private func translate(_ text: String, replacing id: String? = nil) {
         // Services can launch the app with a selection before the panel has
         // ever been shown. Wait for OpenCode's registration on that first use.
         if version == nil || connectionError != nil { connect() }
-        translation.run(text, after: connecting ? reloadTask : nil)
+        translation.run(text, replacing: id, after: connecting ? reloadTask : nil)
     }
 
     func missingSelection(needsPermission: Bool) {
@@ -229,8 +268,6 @@ final class Assistant {
             ? "划词翻译需要“辅助功能”权限。也可以直接粘贴原文。"
             : "未读取到选中文字，请重新划选或粘贴原文。"
         mode = .translation
-        translation.clear()
-        translation.target = .automatic
         focusID += 1
     }
 
@@ -244,8 +281,8 @@ final class Assistant {
 
     func retry() {
         guard canRetry else { return }
-        if isTranslation && translation.error != nil {
-            translate(translation.source)
+        if isTranslation && translation.error != nil, let id = translation.sourceID {
+            translate(translation.source, replacing: id)
         } else if !isTranslation && chat.error != nil {
             chat.retry()
         } else {

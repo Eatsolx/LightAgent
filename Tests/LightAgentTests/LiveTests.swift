@@ -202,14 +202,23 @@ struct LiveTests {
         let text = try #require(assistant.translation.result, "\(assistant.translation.error ?? "")")
         #expect(text.contains("面积") && text.contains(#"\pi"#))
         #expect(assistant.translation.detectedSource == .english)
+        let first = Timeline(assistant)
+        assistant.toggleTranslation()
         assistant.translateSelection(#"圆的面积为 $A=\pi r^2$。"#)
         try await wait { !assistant.translation.running }
         let english = try #require(assistant.translation.result, "\(assistant.translation.error ?? "")")
+        let second = Timeline(assistant)
         #expect(assistant.translation.detectedSource == .chinese)
-        #expect(assistant.draft.isEmpty && Timeline(assistant).rows.map(\.role) == [.user, .assistant])
+        #expect(assistant.draft.isEmpty && second.key == first.key)
+        #expect(second.rows.map(\.role) == [.user, .assistant, .user, .assistant])
+        #expect(second.rows.starts(with: first.rows) && second.rows.last?.text == english)
         #expect(english.localizedCaseInsensitiveContains("area") && english.contains(#"\pi"#))
+        assistant.newConversation()
+        #expect(assistant.isTranslation && assistant.translation.isEmpty)
+        assistant.openTranslation(first.key)
+        #expect(Timeline(assistant).rows == second.rows)
         #expect(assistant.chat.id == nil)
-        print("Luna/none translation in both directions and TeX preservation complete")
+        print("Luna/none translation in both directions, TeX and translation history verified")
     }
 
     private func wait(until condition: () async -> Bool) async throws {

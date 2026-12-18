@@ -23,12 +23,12 @@ struct Timeline {
         editingID = assistant.editingID
         if assistant.isTranslation {
             let translation = assistant.translation
-            key = translation.requestID.uuidString
+            key = translation.id
             rows = translation.lines
             actionsEnabled = translation.canEdit
             hasEarlier = false
             loadingEarlier = false
-            waiting = translation.running
+            waiting = translation.waiting
             phase = "正在翻译"
         } else {
             let chat = assistant.chat
@@ -219,7 +219,9 @@ struct TranscriptView: NSViewRepresentable {
                 }
             }
             let user = current.rows.last(where: { $0.role == .user })?.id
-            let forceBottom = user != lastUser && current.rows.last?.role == .user
+            // A short translation may finish before SwiftUI presents the
+            // source on its own. It is still a new turn to bring into view.
+            let forceBottom = user != lastUser && (current.translation || current.rows.last?.role == .user)
             lastUser = user
             let rows: [[String: Any]] = current.rows.dropFirst(unchanged).map {
                 ["id": $0.id, "role": $0.role.rawValue, "text": $0.text, "hasAttachments": $0.hasAttachments]

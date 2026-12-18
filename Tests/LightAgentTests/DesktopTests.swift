@@ -129,6 +129,8 @@ struct DesktopTests {
         #expect(window.frame.height <= 500 && window.frame.height > 220)
         try await checkTranslation(in: translationWeb, fixture: fixture, assistant: assistant)
         try await showPopover(.language, name: "language", assistant: assistant, parent: window)
+        try await snapshot(window, "translate")
+        let first = Timeline(assistant)
         assistant.toggleTranslation()
         try await settle()
         let restoredWeb: WKWebView = try #require(descendant(of: window.contentView))
@@ -144,30 +146,139 @@ struct DesktopTests {
         #expect(assistant.selected == .luna)
         #expect(assistant.draft.hasPrefix("推导过程"))
         #expect(window.frame.height < 200)
-        assistant.translateSelection(
-            #"For a circle with radius $r$, the area is $A=\pi r^2$. Doubling the radius quadruples the area."#)
-        try await fixture.wait { !assistant.translation.running }
+        try await checkTranslationHistory(in: window, fixture: fixture, assistant: assistant, first: first)
+    }
+
+    private func checkTranslationHistory(
+        in window: FloatingPanel, fixture: Fixture, assistant: Assistant, first: Timeline
+    ) async throws {
+        let route = "POST /api/experimental/generate/text"
+        fixture.plan(
+            route,
+            [
+                (200, #"{"data":{"text":"The circumference is $C=2\\pi r$."}}"#),
+                (200, #"{"data":{"text":"这是一段很长的原文。"}}"#),
+                (200, #"{"data":{"text":"下一个例子。"}}"#),
+            ])
+        assistant.translateSelection(#"周长是 $C=2\pi r$。"#)
+        try await fixture.wait { !assistant.running }
         try await settle()
-        let fresh: WKWebView = try #require(descendant(of: window.contentView))
-        try await waitForWeb(fresh, expected: 4)
-        try await snapshot(window, "translate")
+        let web: WKWebView = try #require(descendant(of: window.contentView))
+        try await waitForWeb(web, expected: 6)
+        #expect(Timeline(assistant).key == first.key && Timeline(assistant).rows.starts(with: first.rows))
+        #expect(assistant.translation.languageLabel == "中文 → 英文")
+        try await snapshot(window, "continued-translation")
+        let field: PromptTextView = try #require(descendant(of: window.contentView))
         let longSource = Array(repeating: "Long source paragraph.", count: 10).joined(separator: "\n")
-        assistant.translateSelection(longSource)
-        try await fixture.wait { !assistant.translation.running }
-        try await waitForWeb(fresh, expected: 2)
+        field.insertText(longSource, replacementRange: NSRange(location: NSNotFound, length: 0))
+        let enter = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                characters: "\r", charactersIgnoringModifiers: "\r",
+                isARepeat: false, keyCode: 36))
+        field.keyDown(with: enter)
+        try await fixture.wait { !assistant.running && field.showsPlaceholder }
+        try await settle()
+        let before = Timeline(assistant)
+        #expect(before.key == first.key && before.rows.count == 6)
+        try await checkTranslationRows(in: web, timeline: before)
         let expands =
-            try await fresh.callAsyncJavaScript(
+            try await web.callAsyncJavaScript(
                 """
-                const button = document.querySelector(".toggle-source");
-                const content = document.querySelector(".user .content");
+                const users = document.querySelectorAll("article.user");
+                const button = users[2].querySelector(".toggle-source");
+                const content = users[2].firstChild;
                 const before = content.clientHeight;
+                if (!users[0].querySelector(".toggle-source").hidden) return false;
                 if (button.hidden || content.scrollHeight <= before) return false;
                 button.click();
                 const taller = content.clientHeight > before;
                 button.click();
-                return taller && content.clientHeight === before;
+                return taller && content.clientHeight === before && scrollY > 0;
                 """, arguments: [:], in: nil, contentWorld: .page) as? Bool
         #expect(expands == true)
+        _ = try await web.evaluateJavaScript("window.scrollTo(0, 0)")
+        try await settle()
+        _ = try await web.evaluateJavaScript("document.querySelector('.user .edit-msg').click()")
+        try await fixture.wait { assistant.editingID == first.rows.first?.id }
+        #expect(assistant.draft == first.rows.first?.text)
+        assistant.cancelEdit()
+        assistant.translateSelection("Next example.")
+        try await fixture.wait { !assistant.running }
+        try await settle()
+        let latest = Timeline(assistant)
+        #expect(latest.rows.starts(with: before.rows) && latest.rows.count == 8)
+        try await checkTranslationRows(in: web, timeline: latest)
+
+        func command(_ key: String, _ code: UInt16) throws {
+            let event = try #require(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: .command,
+                    timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                    characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+            window.sendEvent(event)
+        }
+        try command("n", UInt16(kVK_ANSI_N))
+        try await settle()
+        #expect(assistant.isTranslation && assistant.translation.isEmpty && assistant.translations.count == 2)
+        #expect(window.frame.height == 150 && !assistant.expanded)
+        try command("k", UInt16(kVK_ANSI_K))
+        try await settle()
+        #expect(assistant.popover == .history)
+        let popover = try #require(NSApp.windows.first { $0.isVisible && $0 !== window && $0.frame.width > 200 })
+        try await snapshot(popover, "translation-history")
+        assistant.openTranslation(first.key)
+        try await settle()
+        #expect(!popover.isVisible && assistant.isTranslation && assistant.translations.count == 1)
+        let restored: WKWebView = try #require(descendant(of: window.contentView))
+        try await waitForWeb(restored, expected: 6)
+        try await checkTranslationRows(in: restored, timeline: latest)
+        #expect(assistant.chat.draft.hasPrefix("推导过程") && assistant.draft.isEmpty)
+        try await checkDelayedTranslation(in: restored, fixture: fixture, assistant: assistant)
+    }
+
+    private func checkDelayedTranslation(in web: WKWebView, fixture: Fixture, assistant: Assistant) async throws {
+        // Make the second, long passage arrive first. While reading halfway
+        // through it, receiving the first reply should not move the text.
+        let long = String(repeating: "这是一段很长的译文。", count: 100)
+        let reply = #"{"data":{"text":"\#(long)"}}"#
+        fixture.plan("POST /api/experimental/generate/text", [(200, reply), (200, reply)])
+        let (stream, gate) = AsyncStream<Void>.makeStream()
+        defer { gate.finish() }
+        let connection = Task { for await _ in stream {} }
+        assistant.translation.run("Slow translation", after: connection)
+        assistant.translateSelection("Long passage")
+        try await fixture.wait { !assistant.translation.waiting }
+        try await settle()
+        let source = "document.querySelector('#messages').lastElementChild.previousElementSibling"
+        let visible = try #require(try await web.evaluateJavaScript("\(source).getBoundingClientRect().top") as? Double)
+        #expect(abs(visible - 8) < 2)
+        let replyTop = "document.querySelector('#messages').lastElementChild.getBoundingClientRect().top"
+        _ = try await web.evaluateJavaScript("window.scrollBy(0, \(replyTop) + 120)")
+        try await settle()
+        let before = try #require(try await web.evaluateJavaScript(replyTop) as? Double)
+        #expect(abs(before + 120) < 2)
+        gate.finish()
+        try await fixture.wait { !assistant.running }
+        try await settle()
+        let after = try #require(try await web.evaluateJavaScript(replyTop) as? Double)
+        #expect(abs(after - before) < 2)
+    }
+
+    private func checkTranslationRows(in web: WKWebView, timeline: Timeline) async throws {
+        let ids = try await web.evaluateJavaScript(
+            "Array.from(document.querySelectorAll('article'), n => n.dataset.id)")
+        #expect(ids as? [String] == timeline.rows.map(\.id))
+        let visible = try await web.evaluateJavaScript(
+            """
+            (() => {
+              const reply = document.querySelector("#messages").lastElementChild;
+              return scrollY > 0 && reply.previousElementSibling.getBoundingClientRect().top >= -1 &&
+                reply.getBoundingClientRect().bottom <= innerHeight + 1;
+            })()
+            """)
+        #expect(visible as? Bool == true)
     }
 
     private func checkCopy(in web: WKWebView, fixture: Fixture, assistant: Assistant) async throws {

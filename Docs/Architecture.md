@@ -1,13 +1,13 @@
 # 目录与实现
 
-LightAgent 是一个 Swift Package。`LightAgent` 负责菜单栏、浮窗和交互，`LightCore` 负责 OpenCode 协议与数据处理。会话和模型凭据由 OpenCode 管理。应用只在内存中保留当前对话视图、各会话草稿及最近一次翻译。
+LightAgent 是一个 Swift Package。`LightAgent` 负责菜单栏、浮窗和交互，`LightCore` 负责 OpenCode 协议与数据处理。对话会话和模型凭据由 OpenCode 管理。应用只在内存中保留当前对话视图、各会话草稿及翻译记录。
 
 | 目录 | 职责 |
 | --- | --- |
 | [`Sources/LightAgent/App`](../Sources/LightAgent/App/) | 应用入口、全局快捷键、对话与翻译模式、模型偏好 |
 | [`Sources/LightAgent/Panel`](../Sources/LightAgent/Panel/) | `NSPanel`、Liquid Glass、窗口尺寸、输入法、模型与思考等级 |
 | [`Sources/LightAgent/Chat`](../Sources/LightAgent/Chat/) | 会话生命周期、历史列表、工具确认、表单与消息操作 |
-| [`Sources/LightAgent/Translation`](../Sources/LightAgent/Translation/) | 选区读取、临时复制、翻译按钮与请求状态 |
+| [`Sources/LightAgent/Translation`](../Sources/LightAgent/Translation/) | 选区读取、临时复制、翻译按钮、翻译历史与请求状态 |
 | [`Sources/LightAgent/Transcript`](../Sources/LightAgent/Transcript/) | SwiftUI 与本地 `WKWebView` 之间的消息桥 |
 | [`Sources/LightAgent/Resources`](../Sources/LightAgent/Resources/) | 应用图标、网页、Markdown、KaTeX 与字体 |
 | [`Sources/LightCore/OpenCode`](../Sources/LightCore/OpenCode/) | 服务发现、工作目录、HTTP 请求、事件流、分支边界 |
@@ -53,4 +53,8 @@ LightAgent 是一个 Swift Package。`LightAgent` 负责菜单栏、浮窗和交
 
 跨应用划词先检查选区状态。用户明确请求翻译后，依次尝试辅助功能选区和受保护的临时复制。小窗内部直接查询当前输入框或网页选区。系统「服务」入口只读取该次服务请求的剪贴板。
 
-[`Translation`](../Sources/LightAgent/Translation/Translation.swift) 分开保存已发出的原文、译文和下一条草稿。新选区取消旧任务，重置自动检测并立即显示原文。语言识别在本机进行，提交给 `/api/experimental/generate/text` 的内容保留公式与代码。该接口使用一次性生成，不创建会话。只有服务明确在生成前拒绝请求时才有限重试，超时不会自动重发。
+[`Assistant`](../Sources/LightAgent/App/Assistant.swift) 在内存中管理翻译会话，列表首项是当前会话。划词、手动发送和系统「服务」共用这一项。切换模式、收起小窗和切换翻译会话都会保留草稿和未完成的请求。翻译模式下 `⌘ N` 新建会话，`⌘ K` 打开[翻译历史](../Sources/LightAgent/Translation/TranslationBrowser.swift)。退出应用后记录清除。
+
+[`Translation`](../Sources/LightAgent/Translation/Translation.swift) 按发送顺序保存每条原文和对应的请求状态。请求完成后更新原来的位置，因此后发的译文先返回也不会错位。编辑、重试和更换目标语言会替换对应的条目。清空会话会取消其中的任务并清除草稿。
+
+每次划词都在本机重新识别语言。`/api/experimental/generate/text` 只接收本次原文和要求保留公式、代码的提示词，不接收历史译文，也不创建 OpenCode 会话。只有服务明确在生成前拒绝请求时才有限重试，超时不会自动重发。

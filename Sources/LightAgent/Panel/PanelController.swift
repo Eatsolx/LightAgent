@@ -131,10 +131,9 @@ final class PanelController: NSObject, NSWindowDelegate {
             }
         case "w": hide()
         case "q": NSApp.terminate(nil)
-        case "n": assistant.newChat()
+        case "n": assistant.newConversation()
         case "k":
-            guard !assistant.chat.submitting else { return }
-            if assistant.isTranslation { assistant.toggleTranslation() }
+            guard assistant.isTranslation || !assistant.chat.submitting else { return }
             assistant.popover = assistant.popover == .history ? nil : .history
         case "t": assistant.toggleTranslation()
         case "pin": assistant.pinned.toggle()

@@ -90,8 +90,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             entry.state = checked ? .on : .off
         }
         item((panel.window.isVisible ? "收起" : "显示") + " LightAgent     ⌥ 空格", #selector(toggle))
-        item("新对话", #selector(newChat))
-        item("历史会话", #selector(history))
+        item(assistant.isTranslation ? "新翻译会话" : "新对话", #selector(newConversation))
+        item(assistant.isTranslation ? "翻译历史" : "历史会话", #selector(history))
         item(
             "打开 lightagent 工作目录", #selector(revealWorkspace),
             help: assistant.client.workspace.directory.path)
@@ -127,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.toggle()
     }
 
-    @objc private func newChat() { assistant.newChat(); panel.show() }
+    @objc private func newConversation() { assistant.newConversation(); panel.show() }
     @objc private func revealWorkspace() {
         do {
             let directory = try assistant.client.workspace.prepare()
@@ -138,8 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     @objc private func history() {
-        guard !assistant.chat.submitting else { return }
-        if assistant.isTranslation { assistant.toggleTranslation() }
+        guard assistant.isTranslation || !assistant.chat.submitting else { return }
         panel.show()
         assistant.popover = .history
     }

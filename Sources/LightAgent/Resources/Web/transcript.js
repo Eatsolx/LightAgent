@@ -127,13 +127,29 @@
     bottom.hidden = true;
   }
 
+  // Keep a short translation at the bottom. For a long one, show the
+  // beginning of this pair instead of the end of the translated passage.
+  function showLatest() {
+    if (!translation) return toBottom();
+    const last = messages.lastElementChild;
+    const source = last?.classList.contains("user") ? last : last?.previousElementSibling;
+    const top = source ? source.getBoundingClientRect().top + scrollY - 8 : 0;
+    window.scrollTo(0, Math.max(0, top));
+    updateFollow();
+  }
+
+  function updateFollow() {
+    follow = document.documentElement.scrollHeight - innerHeight - scrollY < 38;
+    bottom.hidden = follow;
+  }
+
   function postHeight() {
     if (translation) {
-      const node = messages.querySelector("article.user");
-      const toggle = node?.querySelector(".toggle-source");
-      if (toggle) {
+      for (const node of messages.querySelectorAll("article.user:not(.expanded)")) {
+        const toggle = node.querySelector(".toggle-source");
         const box = node.firstChild;
-        toggle.hidden = !node.classList.contains("expanded") && box.scrollHeight <= box.clientHeight + 1;
+        const hidden = box.scrollHeight <= box.clientHeight + 1;
+        if (toggle.hidden !== hidden) toggle.hidden = hidden;
       }
     }
     const height = Math.ceil(document.body.getBoundingClientRect().height);
@@ -156,17 +172,16 @@
     const toolsChanged = input.actionsEnabled !== actionsEnabled || input.editingID !== editingID;
     actionsEnabled = input.actionsEnabled;
     editingID = input.editingID;
-    const anchor = nodes[0];
-    const y = anchor?.getBoundingClientRect().top;
     const stick = reset || follow || input.forceBottom;
+    // A slow reply can replace a one-line progress notice above the reader.
+    // Keep the first visible message at the same position in the window.
+    const anchor = translation && !stick
+      ? Array.prototype.find.call(nodes, node => node.getBoundingClientRect().bottom > 0)
+      : nodes[0];
+    const y = anchor?.getBoundingClientRect().top;
     if (reset) {
       messages.replaceChildren();
       lastHeight = 0;
-      if (translation) {
-        follow = false;
-        bottom.hidden = true;
-        window.scrollTo(0, 0);
-      }
     }
     earlier.hidden = !input.hasEarlier;
     earlier.disabled = input.loadingEarlier;
@@ -188,25 +203,24 @@
     phase.textContent = input.phase;
     if (!reset && anchor?.isConnected && nodes[0] !== anchor) {
       window.scrollBy(0, anchor.getBoundingClientRect().top - y);
-    } else if (stick && !translation) {
-      toBottom();
+    } else if (stick) {
+      showLatest();
     }
     postHeight();
   };
 
   new ResizeObserver(() => {
-    if (follow) toBottom();
+    if (follow) showLatest();
     postHeight();
   }).observe(document.body);
   window.addEventListener("resize", () => {
-    if (follow) toBottom();
-    if (translation) postHeight();
+    if (follow) showLatest();
+    if (translation) {
+      updateFollow();
+      postHeight();
+    }
   });
-  window.addEventListener("scroll", () => {
-    if (translation) return;
-    follow = document.documentElement.scrollHeight - innerHeight - scrollY < 38;
-    bottom.hidden = follow;
-  }, { passive: true });
+  window.addEventListener("scroll", updateFollow, { passive: true });
   earlier.onclick = () => send({ type: "earlier" });
   bottom.onclick = toBottom;
 
@@ -295,7 +309,11 @@
       button.textContent = button.title = expanded ? "收起原文" : "展开原文";
       button.setAttribute("aria-label", button.title);
       button.setAttribute("aria-expanded", String(expanded));
-      if (!expanded) window.scrollTo(0, 0);
+      // Expanding or collapsing an older selection must not jump to the
+      // beginning of the conversation or down to a different selection.
+      follow = false;
+      article.scrollIntoView({ block: "start" });
+      updateFollow();
       postHeight();
     }
   });

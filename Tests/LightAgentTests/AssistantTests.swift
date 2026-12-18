@@ -126,14 +126,20 @@ struct AssistantTests {
         let assistant = Assistant(client: fixture.client, defaults: fixture.defaults)
         assistant.draft = "原来的草稿"
         assistant.translateSelection("First selection")
+        let first = Timeline(assistant)
         assistant.translateSelection("A circle with radius $r$.")
         #expect(assistant.draft.isEmpty && !assistant.canSubmit)
-        #expect(Timeline(assistant).rows.map(\.role) == [.user])
+        let pending = Timeline(assistant)
+        #expect(first.key == pending.key && pending.waiting)
+        let sources = pending.rows.filter { $0.role == .user }.map(\.text)
+        #expect(sources == ["First selection", "A circle with radius $r$."])
         try await fixture.wait { !assistant.translation.running }
         #expect(assistant.version == "2.6.3")
         #expect(assistant.translation.error == nil && assistant.translation.result?.contains("面积") == true)
         #expect(assistant.translation.source == "A circle with radius $r$.")
-        #expect(assistant.draft.isEmpty && Timeline(assistant).rows.map(\.role) == [.user, .assistant])
+        #expect(assistant.draft.isEmpty)
+        #expect(Timeline(assistant).rows.map(\.role) == [.user, .assistant, .user, .assistant])
+        #expect(Timeline(assistant).rows.first == first.rows.first)
         #expect(assistant.selected == .luna)
         assistant.toggleTranslation()
         #expect(assistant.draft == "原来的草稿")
@@ -158,13 +164,14 @@ struct AssistantTests {
         assistant.draft = "Next source"
         assistant.submit()
         let second = Timeline(assistant)
-        #expect(second.key != first.key && assistant.draft.isEmpty)
+        #expect(second.key == first.key && assistant.draft.isEmpty)
+        #expect(second.rows.map(\.role) == [.user, .notice, .user])
         assistant.draft = "Keep me"
         try await fixture.wait { !assistant.running }
         #expect(assistant.draft == "Keep me" && assistant.translation.source == "Next source")
-        assistant.messageAction(.edit, id: first.rows[0].id, key: first.key)
+        assistant.messageAction(.edit, id: first.rows[0].id, key: "other-thread")
         #expect(assistant.editingID == nil)
-        let id = try #require(second.rows.first?.id)
+        let id = try #require(second.rows.last?.id)
         assistant.messageAction(.fork, id: id, key: second.key)
         #expect(assistant.chat.id == nil && assistant.editingID == nil)
         assistant.messageAction(.edit, id: id, key: second.key)
@@ -175,6 +182,8 @@ struct AssistantTests {
         try await fixture.wait { !assistant.running }
         #expect(assistant.translation.source == "Edited source" && assistant.translation.result != nil)
         #expect(assistant.draft == "Keep me")
+        #expect(Timeline(assistant).rows.map(\.role) == [.user, .notice, .user, .assistant])
+        #expect(Timeline(assistant).rows.first == first.rows.first)
     }
 
     @Test func editingCanBeCancelledAfterSwitchingSessionsWithoutCreatingAFork() async throws {

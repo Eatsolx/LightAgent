@@ -2,12 +2,34 @@ import Foundation
 import LightCore
 import Observation
 
-/// One stateless OpenCode generation. The sent source and the next draft
-/// have separate lifetimes, including while connecting, stopped or offline.
+/// One in-memory translation thread. Each request sends only its own source
+/// to OpenCode, even when several selections are waiting for a response.
 @MainActor @Observable
-final class Translation {
+final class Translation: Identifiable {
+    private struct Turn {
+        enum State {
+            case pending(Task<Void, Never>)
+            case translated(String)
+            case failed
+            case stopped
+        }
+
+        let original: Line
+        let detected: TranslationSource?
+        var state: State
+
+        var task: Task<Void, Never>? {
+            if case .pending(let task) = state { task } else { nil }
+        }
+    }
+
+    let id = UUID().uuidString
     @ObservationIgnored private let client: OpenCodeClient
-    @ObservationIgnored private var task: Task<Void, Never>?
+    private var turns: [Turn] = []
+    // A retry or a language change belongs to the most recent request,
+    // which may have been an edit in the middle of the thread.
+    private var currentIndex = 0
+    private var current: Turn? { turns.isEmpty ? nil : turns[currentIndex] }
     var composer = MessageDraft()
     var draft: String {
         get { composer.text }
@@ -15,23 +37,42 @@ final class Translation {
     }
     var model: ModelRef = .luna
     var target: TranslationTarget = .automatic
-    private(set) var detectedSource: TranslationSource?
     var error: String?
-    private(set) var result: String?
-    private(set) var source = ""
-    private(set) var running = false
-    private(set) var stopped = false
-    private(set) var requestID = UUID()
-    var sourceID: String { "\(requestID.uuidString):source" }
-    var hasTimeline: Bool { !source.isEmpty }
+    var detectedSource: TranslationSource? { current?.detected }
+    var sourceID: String? { current?.original.id }
+    var source: String { current?.original.text ?? "" }
+    var result: String? {
+        if case .translated(let text) = current?.state { text } else { nil }
+    }
+    var running: Bool { turns.contains { $0.task != nil } }
+    var waiting: Bool { turns.last?.task != nil }
+    var hasTimeline: Bool { !turns.isEmpty }
+    var isEmpty: Bool { !hasTimeline && draft.isEmpty }
+    var title: String { turns.first?.original.text ?? (draft.isEmpty ? "新翻译" : "未发送的草稿") }
+    var count: Int { turns.count }
     var canEdit: Bool { hasTimeline && !running && composer.editingID == nil }
+
     var lines: [Line] {
-        guard hasTimeline else { return [] }
-        var rows = [Line(id: sourceID, role: .user, text: source)]
-        if let result {
-            rows.append(Line(id: "\(requestID.uuidString):result", role: .assistant, text: result))
-        } else if stopped {
-            rows.append(Line(id: "\(requestID.uuidString):stop", role: .notice, text: "已停止翻译"))
+        var rows: [Line] = []
+        rows.reserveCapacity(turns.count * 2)
+        for (index, turn) in turns.enumerated() {
+            let id = turn.original.id
+            rows.append(turn.original)
+            switch turn.state {
+            case .translated(let text):
+                rows.append(Line(id: "\(id):result", role: .assistant, text: text))
+            case .pending:
+                // WebKit shows its activity indicator below the last source.
+                if index != turns.count - 1 {
+                    rows.append(Line(id: "\(id):pending", role: .notice, text: "正在翻译…"))
+                }
+            case .failed:
+                if index != currentIndex || error == nil {
+                    rows.append(Line(id: "\(id):error", role: .notice, text: "翻译失败，可编辑原文重试。"))
+                }
+            case .stopped:
+                rows.append(Line(id: "\(id):stop", role: .notice, text: "已停止翻译"))
+            }
         }
         return rows
     }
@@ -49,48 +90,63 @@ final class Translation {
 
     init(client: OpenCodeClient) { self.client = client }
 
-    func run(_ input: String, after connection: Task<Void, Never>? = nil) {
+    func edit(_ id: String) {
+        guard canEdit, let turn = turns.first(where: { $0.original.id == id }) else { return }
+        composer.edit(id, text: turn.original.text)
+    }
+
+    func run(_ input: String, replacing id: String? = nil, after connection: Task<Void, Never>? = nil) {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        task?.cancel()
-        requestID = UUID()
-        result = nil
+        let index: Int
+        if let id {
+            guard let existing = turns.firstIndex(where: { $0.original.id == id }) else { return }
+            index = existing
+            turns[index].task?.cancel()
+        } else {
+            index = turns.count
+        }
+        currentIndex = index
         error = nil
-        stopped = false
-        source = text
-        detectedSource = target == .automatic ? TranslationSource(text) : nil
-        let destination = detectedSource?.target ?? target
-        running = true
-        task = Task { [model] in
+        let detected = target == .automatic ? TranslationSource(text) : nil
+        let destination = detected?.target ?? target
+        // Turns only append or change in place. Replacing a turn or clearing
+        // the thread cancels its task before the index can be reused.
+        let task = Task { [weak self, client, model] in
             do {
                 await connection?.value
                 try Task.checkCancellation()
                 let output = try await client.translate(text, target: destination, model: model)
                 try Task.checkCancellation()
-                result = output
+                self?.turns[index].state = .translated(output)
             } catch {
-                guard !Task.isCancelled else { return }
-                self.error = userMessage(error)
+                guard !Task.isCancelled, let self else { return }
+                turns[index].state = .failed
+                if index == currentIndex { self.error = userMessage(error) }
             }
-            running = false
+        }
+        let turn = Turn(
+            original: Line(id: id ?? UUID().uuidString, role: .user, text: text),
+            detected: detected, state: .pending(task))
+        if index == turns.count {
+            turns.append(turn)
+        } else {
+            turns[index] = turn
         }
     }
 
     func stop() {
-        guard running else { return }
-        task?.cancel()
-        task = nil
-        running = false
-        stopped = true
+        for index in turns.indices where turns[index].task != nil {
+            turns[index].task?.cancel()
+            turns[index].state = .stopped
+        }
     }
 
     func clear() {
         stop()
-        stopped = false
+        turns.removeAll()
+        currentIndex = 0
         composer = MessageDraft()
-        source = ""
-        detectedSource = nil
-        result = nil
         error = nil
     }
 }
