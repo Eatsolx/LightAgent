@@ -2,7 +2,7 @@
 
 按 **⌥ 空格**，在当前应用上方打开 AI 小窗。再按一次收起。LightAgent 是一个使用原生 Liquid Glass 的 macOS 菜单栏应用，直接复用本机 OpenCode 的模型、登录状态和会话。
 
-<img src="Docs/Images/overview.png" alt="LightAgent 半透明置顶小窗，显示 GPT-6 Luna 对「你是谁」的回答" width="626">
+<img src="Docs/Images/overview.png" alt="LightAgent 半透明置顶小窗，显示 GPT-6 Luna 对「你是谁」的回答" width="588">
 
 ## 安装
 
@@ -37,7 +37,7 @@ open "$HOME/Applications/LightAgent.app"
 
 ## 对话与分支
 
-<img src="Docs/Images/chat.png" alt="含高斯积分的对话，已发送的问题下方有复制、编辑和 Fork 三个按钮" width="588">
+<img src="Docs/Images/chat.png" alt="GPT-6 Luna 用极坐标推导高斯积分，问题下方有复制、编辑和 Fork 按钮" width="588">
 
 新对话优先使用 **GPT-6 Luna · 无思考**。没有 Luna 时使用 OpenCode 的默认对话模型或首个可用模型。点击输入框下方的模型名可搜索提供商和模型，旁边的菜单可选该模型支持的思考等级。对话与翻译分别记住选择。打开已有会话时沿用该会话的模型。
 
@@ -63,7 +63,7 @@ open "$HOME/Applications/LightAgent.app"
 
 ## 划词翻译
 
-<img src="Docs/Images/translate.png" alt="选中的英文原文已发出，下面显示含公式的中文译文，输入框可继续输入" width="588">
+<img src="Docs/Images/translate.png" alt="划词翻译将圆面积的英文说明译成中文，原文和译文都保留了排版好的公式" width="588">
 
 1. 在「系统设置 → 隐私与安全性 → 辅助功能」中启用 **LightAgent**。菜单栏的「开启跨应用划词翻译…」可直达设置。若应用没有出现在列表中，用 `+` 添加 `~/Applications/LightAgent.app`。在小窗内划词或手动输入无需此权限。
 2. 在其他应用拖选文字后，点指针旁的「翻译」，或按 **⌥ ⇧ 空格**。只想用快捷键时，在菜单栏关闭「划词后显示翻译按钮」。
