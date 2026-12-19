@@ -3,11 +3,22 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-if [[ $# -gt 1 ]]; then echo "Usage: $0 [--install]" >&2; exit 2; fi
+if [[ $# -gt 1 ]]; then echo "Usage: $0 [--install|--package]" >&2; exit 2; fi
+installed="$HOME/Applications/LightAgent.app"
 case "${1:-}" in
     "") destination="$PWD/dist" ;;
-    --install) destination="$HOME/Applications" ;;
-    *) echo "Usage: $0 [--install]" >&2; exit 2 ;;
+    --package) destination="$PWD/dist" ;;
+    --install)
+        if [[ -f "$installed/Contents/Info.plist" ]]; then
+            format=$(plutil -extract LightAgentUpdateFormat raw "$installed/Contents/Info.plist" 2>/dev/null || true)
+            case "$format" in
+                1) exec ./Scripts/update.sh ;;
+                "") ;; # First migration from a build without an updater.
+                *) echo "Unknown update format; keeping the installed app." >&2; exit 1 ;;
+            esac
+        fi
+        destination="$HOME/Applications" ;;
+    *) echo "Usage: $0 [--install|--package]" >&2; exit 2 ;;
 esac
 
 target="$destination/LightAgent.app"
@@ -17,7 +28,7 @@ if [[ -e "$target" || -L "$target" ]]; then
         echo "Refusing to replace an unrelated bundle: $target" >&2
         exit 1
     fi
-    if pgrep -x -u "$UID" LightAgent >/dev/null; then
+    if [[ "$target" == "$installed" ]] && pgrep -x -u "$UID" LightAgent >/dev/null; then
         echo "Please quit LightAgent before replacing the app." >&2
         exit 1
     fi
@@ -49,8 +60,14 @@ test -f "$contents/Resources/Web/index.html"
 test -f "$contents/Resources/Web/vendor/fonts/KaTeX_Main-Regular.woff2"
 test -f "$contents/Resources/Web/vendor/fonts/OFL.txt"
 test -f "$contents/Resources/Web/vendor/markdown-it-dependencies.txt"
-codesign --force --sign "${CODE_SIGN_IDENTITY:--}" --options runtime --timestamp=none "$bundle"
+if [[ "${1:-}" == --package || "${1:-}" == --install ]]; then
+    source Scripts/signing.sh
+    sign_app
+else
+    codesign --force --sign "${CODE_SIGN_IDENTITY:--}" --options runtime --timestamp=none "$bundle"
+fi
 codesign --verify --strict --verbose=2 "$bundle"
+if [[ "${1:-}" == --package ]]; then package_update; fi
 
 if [[ -e "$target" ]]; then mv "$target" "$stage/old.app"; fi
 if ! mv "$bundle" "$target"; then

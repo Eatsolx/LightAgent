@@ -8,16 +8,23 @@
 
 需要 **macOS 26 或更高版本**、完整的 **Xcode 26**（Swift 6.2 或更高版本）以及已配置可用模型的 [OpenCode 2](https://opencode.ai/)。本项目已在 OpenCode 2.6.4 上验证。先打开 OpenCode，确认能正常对话。
 
-下载或克隆源码，进入包含 `Package.swift` 的目录。升级前先从菜单栏退出旧版 LightAgent，然后运行：
+下载或克隆源码，进入包含 `Package.swift` 的目录。首次安装或从 1.4.0 及更早版本迁移时，先退出旧版 LightAgent，然后运行：
 
 ```sh
 ./Scripts/build-app.sh --install
 open "$HOME/Applications/LightAgent.app"
 ```
 
-应用安装在 `~/Applications/LightAgent.app`。去掉 `--install` 可只打包到 `dist/LightAgent.app`。Markdown、公式和字体资源已随源码提供，构建无需 npm。默认使用本机临时签名，更新后 macOS 可能要求重新授权辅助功能。
+应用安装在 `~/Applications/LightAgent.app`。首次安装会下载并核验签名工具，创建本机专用的签名证书。由临时签名迁移到固定签名时，macOS 可能再要求一次辅助功能授权。Markdown、公式和字体资源已随源码提供，构建无需 npm。
 
 > **工具权限**：LightAgent 创建的普通对话默认允许 Agent 执行命令、读写文件和调用工具。需要逐次确认时，在发送前取消菜单栏的「允许 Agent 自动使用工具」。独立工作目录只用于组织会话和文件，工具仍能访问当前用户有权访问的其他路径。详见[权限与隐私](SECURITY.md)。
+
+## 更新
+
+- **发布版**：点击菜单栏 LightAgent 图标 → **检查更新…**。有新版时选择「下载更新」，验证完成后点「安装并重启」。更新只接受 [GitHub Releases](https://github.com/Eatsolx/LightAgent/releases) 中与当前应用签名一致、适合本机架构的正式版。
+- **自己编译的版本**：拉取新源码后执行 `./Scripts/update.sh`。原来的 `./Scripts/build-app.sh --install` 也会自动转到更新流程。不同机器独立生成的证书不能互相更新。请妥善备份 `~/Library/Application Support/LightAgent Signing/`，不要将它提交到仓库。
+
+更新会重启应用。OpenCode 会话和偏好设置保留，未发送的草稿和临时翻译历史会清空。
 
 ## 快捷键
 

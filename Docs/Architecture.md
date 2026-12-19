@@ -17,6 +17,10 @@ LightAgent 是一个 Swift Package。`LightAgent` 负责菜单栏、浮窗和交
 | [`Tests`](../Tests/) | Swift 核心、应用交互与网页渲染测试 |
 | [`Packaging`](../Packaging/) · [`Scripts`](../Scripts/) | 应用元数据、构建安装和第三方资源校验 |
 
+## 应用更新
+
+[`AppUpdater`](../Sources/LightAgent/App/AppUpdater.swift) 在用户点击菜单时请求 [`UpdateRelease`](../Sources/LightAgent/App/UpdateRelease.swift) 查询 GitHub 最新正式版。下载地址由固定仓库、规范版本标签和本机架构拼出。下载和本机测试都由旧版 [`UpdatePackage`](../Sources/LightAgent/App/UpdatePackage.swift) 校验归档签名、代码签名、应用身份和版本。新包在应用所在目录内解压，通过 `renamex_np(RENAME_SWAP)` 同卷交换；菜单更新启动失败时再交换一次还原旧版。安装器不读私钥。
+
 ## 连接与项目归属
 
 [`ServiceLocator`](../Sources/LightCore/OpenCode/Service.swift) 从 `$XDG_STATE_HOME/opencode/service.json` 读取本机服务注册信息，默认位置为 `~/.local/state/opencode/service.json`。只接受带端口的 HTTP 回环地址，拒绝重定向。服务缺失或未监听时，尝试通过本机可执行文件运行 `opencode service start`。随后读取 `/api/info`，确认服务主版本为 2。

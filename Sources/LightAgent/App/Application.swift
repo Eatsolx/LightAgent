@@ -4,6 +4,7 @@ import ApplicationServices
 @main
 struct LightAgentApplication {
     @MainActor static func main() {
+        if UpdateCommand.runIfRequested() { return }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let delegate = AppDelegate()
@@ -24,6 +25,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     private lazy var bubble = SelectionBubble { [weak self] source in self?.readSelection(from: source) }
     private var status: NSStatusItem?
+    private lazy var updates = AppUpdater(
+        beforeRestart: { [weak self] in self?.shortcuts.stop() },
+        restartFailed: { [weak self] in self?.registerShortcuts() })
     private var reading: Task<Void, Never>?
     private var bubbleEnabled: Bool {
         get { UserDefaults.standard.bool(forKey: "selectionBubble") }
@@ -112,6 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !shortcuts.failed.isEmpty { item("重新注册快捷键", #selector(registerShortcuts)) }
         item("重置窗口位置和大小", #selector(resetPosition))
         menu.addItem(.separator())
+        item(updates.menuTitle, #selector(checkForUpdates), help: "从 GitHub Releases 检查 LightAgent 更新")
         item("退出 LightAgent", #selector(quit))
     }
 
@@ -146,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleToolAccess() { assistant.chat.automaticToolAccess.toggle() }
     @objc private func reconnect() { assistant.connect(); panel.show() }
     @objc private func resetPosition() { panel.resetPosition(); panel.show() }
+    @objc private func checkForUpdates() { updates.check() }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func openAccessibility() { panel.hide(); SelectionReader.openSettings() }
     @objc private func toggleBubble() {

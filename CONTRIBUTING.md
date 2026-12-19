@@ -67,4 +67,12 @@ node --test Tests/Web/*.test.cjs
 
 ## 打包
 
-更新 [`Packaging/Info.plist`](Packaging/Info.plist) 中的版本与构建号，并记录用户可见的变化。`./Scripts/build-app.sh` 会编译图标、复制 Web 资源与许可、签名并校验应用。传入环境变量 `CODE_SIGN_IDENTITY` 可选择钥匙串里的签名身份。脚本默认使用临时签名，未包含面向公众分发的 Developer ID 公证流程。
+`./Scripts/build-app.sh` 只打包到 `dist/`，默认使用临时签名，可用 `CODE_SIGN_IDENTITY` 指定钥匙串身份。不要把临时签名产物覆盖到已安装的应用。
+
+首次安装使用 `./Scripts/build-app.sh --install`。之后**本机试用改动统一执行 `./Scripts/update.sh`**。脚本先构建更新包，用已安装的 LightAgent 验证，再退出旧进程、安装并重新启动。允许同版本测试，拒绝降级。签名工具 [rcodesign 0.29.0](https://github.com/indygreg/apple-platform-rs/releases/tag/apple-codesign%2F0.29.0) 在首次使用时按固定 SHA-256 校验。签名身份的存储和备份见 [SECURITY.md](SECURITY.md)。
+
+### 发布更新
+
+1. 递增 [`Packaging/Info.plist`](Packaging/Info.plist) 中的三段版本号和整数构建号，更新 `CHANGELOG.md`。在持有原签名身份的机器上测试后，将对应提交推送到 `main`。
+2. 执行 `./Scripts/build-app.sh --package`，生成 `dist/LightAgent-macOS-arm64.zip` 和同名 `.zip.sig`。Intel 版的架构名为 `x86_64`。发布前可用 `"$HOME/Applications/LightAgent.app/Contents/MacOS/LightAgent" --verify-update "$PWD/dist/LightAgent-macOS-$(uname -m).zip"` 检查签名和版本。
+3. 在 GitHub Releases 创建标签为 `v主版本.次版本.修订号` 的正式版，把 ZIP 和对应的 `.sig` 一同上传，保持文件名不变。将其标为 Latest。草稿、预发布和单独的源码提交不会触发更新。
