@@ -3,11 +3,85 @@ import Testing
 @testable import LightCore
 @testable import LightAgent
 
-/// Explicit opt-in. Uses the configured provider for three brief turns and
-/// two translations. Clean up only the test session and its verified forks.
+/// Explicit opt-in. Clean up only the test sessions and their verified forks.
 @Suite("OpenCode integration", .enabled(if: ProcessInfo.processInfo.environment["LIGHTAGENT_LIVE"] == "1"))
 @MainActor
 struct LiveTests {
+    @Test(.timeLimit(.minutes(2)))
+    func attachments() async throws {
+        let client = OpenCodeClient()
+        let code = String(UUID().uuidString.prefix(8))
+        let files = try [
+            PromptFile(name: "测试.txt", data: Data(code.utf8)),
+            PromptFile(name: "sample.png", data: Fixture.redImage()),
+        ]
+        let session = try await client.create(model: .luna, access: .ask)
+        do {
+            let messageID = OpenCodeClient.messageID()
+            try await client.prompt(
+                "只回复文本附件里的编号和图片的颜色（中文单字），不要调用工具。", session: session.id, messageID: messageID, files: files)
+            try await wait {
+                guard let page = try? await client.messages(session.id) else { return false }
+                return page.data.contains { $0.type == "idle" }
+            }
+            var transcript = Transcript()
+            transcript.load(try await client.messages(session.id))
+            let rows = transcript.lines
+            #expect(rows.first?.files.map(\.name) == files.map(\.name))
+            #expect(rows.first?.files.last?.preview != nil)
+            #expect(rows.last?.role == .assistant)
+            #expect(rows.last?.text.contains(code) == true)
+            #expect(rows.last?.text.contains("红") == true)
+            let recovered = try await client.editFiles(session: session.id, messageID: messageID)
+            #expect(recovered.map(\.data) == files.map(\.data))
+            let replacement = OpenCodeClient.messageID()
+            try await client.replace(
+                [messageID], session: session.id, text: "只回复附件里的编号，不调用工具", messageID: replacement,
+                files: [recovered[0]])
+            try await wait {
+                guard let page = try? await client.messages(session.id) else { return false }
+                return page.data.contains { $0.id == replacement } && page.data.first?.type == "idle"
+            }
+            #expect(try await !client.session(session.id).hasPendingRevert)
+            transcript.load(try await client.messages(session.id))
+            #expect(transcript.lines.filter { $0.role == .user }.map(\.id) == [replacement])
+            #expect(transcript.lines.first?.files.count == 1)
+            #expect(transcript.lines.last?.text.contains(code) == true)
+            // Send only an attachment from the composer, then replace both turns.
+            let store = try Fixture()
+            defer { store.close() }
+            let assistant = Assistant(client: client, defaults: store.defaults)
+            assistant.connect()
+            try await wait { !assistant.connecting }
+            assistant.open(try await client.session(session.id))
+            let chat = assistant.chat
+            chat.setVisible(true)
+            defer { chat.setVisible(false) }
+            try await wait { !chat.loading }
+            chat.attach([.image(files[1].data)])
+            try await wait { !chat.importing }
+            try #require(assistant.canSubmit, "\(assistant.fileWarning ?? "cannot submit attachment")")
+            assistant.submit()
+            try await wait { !chat.running || chat.error != nil }
+            try #require(chat.error == nil, "\(chat.error ?? "")")
+            let users = chat.transcript.lines.filter { $0.role == .user }
+            try #require(users.count == 2 && users.last?.files.first?.preview != nil)
+            assistant.messageAction(.edit, id: replacement, key: session.id)
+            try await wait { !chat.importing }
+            try #require(chat.laterTurns == 1 && chat.files.first?.data == files.first?.data)
+            assistant.draft = "只输出编号，勿调用工具。"
+            assistant.submit()
+            try await wait { !chat.running || chat.error != nil }
+            try #require(chat.error == nil, "\(chat.error ?? "")")
+            #expect(chat.id == session.id && chat.transcript.lines.filter { $0.role == .user }.count == 1)
+            #expect(chat.transcript.lines.last?.text.contains(code) == true)
+        } catch {
+            try await removeTestSession(session.id)
+            throw error
+        }
+        try await removeTestSession(session.id)
+    }
+
     /// This exercises the server's policy evaluator. It does not run a tool.
     @Test(.timeLimit(.minutes(1)))
     func toolPermissions() async throws {
@@ -141,8 +215,7 @@ struct LiveTests {
             #expect(assistant.draft == "temporary draft for original")
             try #require(chat.transcript.lines == lines)
 
-            // Editing the second prompt creates a new native branch just
-            // before it and submits the replacement exactly once.
+            // Editing a turn reuses the session, independent of the explicit fork.
             let two = try #require(lines.last { $0.role == .user })
             assistant.messageAction(.edit, id: two.id, key: created)
             try #require(assistant.draft == two.text && assistant.editingID == two.id)
@@ -152,21 +225,19 @@ struct LiveTests {
             assistant.submit()
             try await wait { !chat.submitting }
             let replacement = try #require(chat.id)
-            try #require(replacement != created && replacement != branch, "\(chat.error ?? "Edit failed")")
-            children.append(replacement)
+            try #require(replacement == created, "\(chat.error ?? "Edit failed")")
             try await wait { !chat.running || chat.error != nil || chat.permission != nil }
             try #require(chat.error == nil, "\(chat.error ?? "")")
             #expect(chat.transcript.lines.filter { $0.role == .user }.map(\.text) == [prompt, edited])
             #expect(chat.transcript.lines.last?.text.contains("EDIT-OK") == true)
-            #expect(assistant.draft.isEmpty && assistant.editingID == nil)
-            let editFork = try await client.session(replacement)
-            #expect(editFork.originID == created && client.workspace.contains(editFork))
-            #expect(editFork.managedToolAccess == nil)
+            #expect(assistant.draft == "temporary draft for original" && assistant.editingID == nil)
+            let updated = try await client.session(replacement)
+            #expect(updated.originID == nil && !updated.hasPendingRevert && updated.managedToolAccess == .allow)
             assistant.open(session)
             try await wait { !chat.loading }
             #expect(assistant.draft == "temporary draft for original")
-            #expect(chat.transcript.lines == lines)
-            print("OpenCode Fork and edited resubmission preserved the original session")
+            #expect(chat.transcript.lines.filter { $0.role == .user }.map(\.text) == [prompt, edited])
+            print("Explicit Fork and in-place resubmission verified")
             chat.setVisible(false)
             assistant.newChat()
             while let child = children.last {

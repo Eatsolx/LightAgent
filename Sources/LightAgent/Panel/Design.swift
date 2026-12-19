@@ -6,8 +6,8 @@ import SwiftUI
 enum GlassSurface {
     static let panelRadius: CGFloat = 28
 
-    static func make(frame: NSRect, radius: CGFloat, content: NSView) -> NSView {
-        let clip = NSView(frame: frame)
+    static func make(frame: NSRect, radius: CGFloat, content: NSView, container: NSView? = nil) -> NSView {
+        let clip = container ?? NSView(frame: frame)
         clip.wantsLayer = true
         clip.layer?.cornerCurve = .continuous
         clip.layer?.cornerRadius = radius

@@ -4,6 +4,7 @@ import SwiftUI
 /// NSTextView handles the input method, selection, undo, and multiline paste.
 /// Do not intercept Return while a CJK candidate window is active.
 final class PromptTextView: NSTextView {
+    var attach: ((NSPasteboard) -> Bool)?
     var submit: (() -> Void)?
     var escape: (() -> Void)?
     var remeasure: (() -> Void)?
@@ -73,6 +74,33 @@ final class PromptTextView: NSTextView {
         if window != nil { remeasure?() }
     }
 
+    override func paste(_ sender: Any?) {
+        if attach?(.general) != true { pasteAsPlainText(sender) }
+    }
+
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        AttachmentSource.types + super.acceptableDragTypes
+    }
+
+    override func dragOperation(
+        for dragInfo: NSDraggingInfo, type: NSPasteboard.PasteboardType
+    )
+        -> NSDragOperation
+    {
+        if attach != nil, dragInfo.draggingPasteboard.availableType(from: AttachmentSource.types) != nil {
+            return .copy
+        }
+        return super.dragOperation(for: dragInfo, type: type)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if attach?(sender.draggingPasteboard) == true {
+            cleanUpAfterDragOperation()
+            return true
+        }
+        return super.performDragOperation(sender)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // AppKit also asks other views in the key window. Don't consume
         // commands intended for a selection in the transcript or search field.
@@ -82,7 +110,7 @@ final class PromptTextView: NSTextView {
             case "a": selectAll(nil)
             case "x": cut(nil)
             case "c": copy(nil)
-            case "v": pasteAsPlainText(nil)
+            case "v": paste(nil)
             case "z": undoManager?.undo()
             default: return super.performKeyEquivalent(with: event)
             }
@@ -102,6 +130,7 @@ struct Composer: NSViewRepresentable {
     let focusID: Int
     let placeholder: String
     let editable: Bool
+    let attach: ((NSPasteboard) -> Bool)?
     let submit: () -> Void
     let dismiss: () -> Void
 
@@ -156,6 +185,7 @@ struct Composer: NSViewRepresentable {
         let focus = !delegate.didFocus || focusID != delegate.parent.focusID || changed
         delegate.parent = self
         edit.submit = submit
+        edit.attach = attach
         edit.escape = dismiss
         edit.placeholder = placeholder
         edit.isEditable = editable

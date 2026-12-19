@@ -12,7 +12,7 @@ final class Conversation {
     @ObservationIgnored private var lastSeenModel: ModelRef?
     @ObservationIgnored private var managedToolAccess: ToolAccess?
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private var unsent: (text: String, id: String)?
+    @ObservationIgnored private var unsent: (text: String, fileIDs: [UUID], edit: String?, id: String)?
     @ObservationIgnored private var visible = false
     @ObservationIgnored private var connected = false
     @ObservationIgnored private var generation = 0
@@ -26,7 +26,9 @@ final class Conversation {
     private(set) var loadingOlder = false
     private(set) var loadFailed = false
     private(set) var submitting = false
-    private(set) var branching = false
+    private(set) var importing = false
+    private(set) var pendingRevert = false
+    var attachmentError: String?
     private(set) var busy = false
     private(set) var stopping = false
     private(set) var activity = ""
@@ -40,11 +42,15 @@ final class Conversation {
     private var composer = MessageDraft()
     var draft: String {
         get { composer.text }
-        set { if !branching { composer.text = newValue } }
+        set { if !submitting || editingID == nil { composer.text = newValue } }
     }
     var editingID: String? { composer.editingID }
+    var laterTurns: Int { max(0, composer.affected.count - 1) }
+    var files: [PromptFile] { composer.files }
+    var canAttach: Bool { !importing && !submitting }
     var canBranch: Bool {
         id != nil && !running && !loading && !loadingOlder && !loadFailed && !responding && editingID == nil
+            && !importing && !pendingRevert
     }
     private enum Recovery { case send, stop, reload, older }
     private var failure: (message: String, recovery: Recovery)?
@@ -54,12 +60,18 @@ final class Conversation {
     // Even a failed submission can only be retried verbatim.
     var canRetry: Bool {
         switch failure?.recovery {
-        case .send: !running && !loading && draft.trimmingCharacters(in: .whitespacesAndNewlines) == unsent?.text
+        case .send: !running && !loading && !importing && !pendingRevert && matchesUnsent
         case .stop: busy && !stopping
         case .reload: id != nil
         case .older: transcript.older != nil && !loadingOlder
         case nil: false
         }
+    }
+
+    private var matchesUnsent: Bool {
+        guard let unsent else { return false }
+        return draft.trimmingCharacters(in: .whitespacesAndNewlines) == unsent.text
+            && files.map(\.id) == unsent.fileIDs && editingID == unsent.edit
     }
 
     func retry() {
@@ -107,12 +119,15 @@ final class Conversation {
 
     func reset() {
         guard !submitting else { return }
-        if !draft.isEmpty || editingID != nil {
+        if !draft.isEmpty || !files.isEmpty || editingID != nil {
             drafts[id ?? ""] = composer
         } else {
             drafts.removeValue(forKey: id ?? "")
         }
         generation += 1
+        importing = false
+        attachmentError = nil
+        pendingRevert = false
         disconnect()
         refresh?.cancel()
         olderTask?.cancel()
@@ -141,7 +156,7 @@ final class Conversation {
         reset()
         adopt(session)
         model = session.model ?? fallbackModel
-        composer = drafts[session.id] ?? MessageDraft()
+        composer = drafts.removeValue(forKey: session.id) ?? MessageDraft()
         loading = true
         watch(session.id)
         reload()
@@ -154,75 +169,92 @@ final class Conversation {
         if model == lastSeenModel || model == nil { model = session.model ?? model }
         lastSeenModel = session.model
         managedToolAccess = session.managedToolAccess
+        pendingRevert = session.hasPendingRevert
         busy = session.isBusy
     }
 
     func updateTitle(_ text: String) { title = text }
 
+    // MARK: - Attachment drafts
+
+    func attach(_ sources: [AttachmentSource]) {
+        guard canAttach, !sources.isEmpty else { return }
+        attachmentError = nil
+        guard files.count + sources.count <= PromptFile.maxCount else {
+            attachmentError = PromptFile.Failure.tooMany.localizedDescription
+            return
+        }
+        let revision = generation
+        let used = files.reduce(0) { $0 + $1.data.count }
+        importing = true
+        Task {
+            defer { if revision == generation { importing = false } }
+            do {
+                let batch = try await AttachmentSource.load(sources, used: used)
+                guard revision == generation else { return }
+                composer.files += batch
+            } catch {
+                if revision == generation { attachmentError = userMessage(error) }
+            }
+        }
+    }
+
+    func removeFile(_ id: UUID) {
+        guard canAttach else { return }
+        composer.files.removeAll { $0.id == id }
+        attachmentError = nil
+    }
+
     // MARK: - Message editing and forks
 
     func edit(_ messageID: String) {
-        guard canBranch, let line = transcript.lines.first(where: { $0.id == messageID }),
-            line.role == .user, !line.hasAttachments
+        guard canBranch, let id, let index = transcript.lines.firstIndex(where: { $0.id == messageID }),
+            transcript.lines[index].role == .user, !transcript.lines[index].hasReferences
         else { return }
-        composer.edit(line.id, text: line.text)
+        let line = transcript.lines[index]
+        let affected = transcript.lines[index...].filter { $0.role == .user }.map(\.id)
         failure = nil
+        attachmentError = nil
+        if line.files.isEmpty {
+            composer.edit(line.id, text: line.text, affected: affected)
+            return
+        }
+        let revision = generation
+        importing = true
+        Task {
+            defer { if revision == generation { importing = false } }
+            do {
+                let originals = try await client.editFiles(session: id, messageID: line.id)
+                guard revision == generation, !running, originals.count == line.files.count else { return }
+                composer.edit(line.id, text: line.text, affected: affected, files: originals)
+            } catch {
+                if revision == generation { attachmentError = "无法还原原消息的附件：\(userMessage(error))" }
+            }
+        }
     }
 
     func cancelEdit() {
-        guard !branching else { return }
+        guard !submitting, !importing else { return }
+        attachmentError = nil
+        if failure?.recovery == .send { failure = nil }
         composer.cancelEdit()
     }
 
     func fork(_ messageID: String) {
-        guard canBranch else { return }
-        branch(at: messageID, replacement: nil)
-    }
-
-    /// Both actions use native OpenCode forks. No writes to the source session.
-    /// Do not create a fork until the user actually sends an edited prompt.
-    private func branch(at messageID: String, replacement: String?) {
-        guard let original = id, !running, !loading, !loadFailed,
+        guard canBranch, let original = id,
             transcript.lines.contains(where: { $0.id == messageID && $0.role == .user })
-        else {
-            failure = (OpenCodeError.staleMessage.localizedDescription, .reload)
-            return
-        }
+        else { return }
         let selection = model
-        branching = true
         submitting = true
         activity = "正在创建分支"
         failure = nil
         refresh?.cancel()
         Task {
             do {
-                let child = try await client.fork(
-                    original, at: messageID,
-                    point: replacement == nil ? .afterTurn : .beforeMessage)
-                // Forked messages have fresh IDs. Load them before appending the
-                // replacement so the transcript never shows the discarded tail.
-                let history = replacement == nil ? nil : try? await client.messages(child.id)
-                branching = false
+                let child = try await client.fork(original, at: messageID)
                 submitting = false
-                composer.cancelEdit()
-                guard let replacement, let history else {
-                    open(child, fallbackModel: selection)
-                    if let replacement {
-                        model = selection
-                        draft = replacement
-                        failure = ("分支已创建，消息尚未发送。请确认内容后再发送。", .reload)
-                    }
-                    return
-                }
-                reset()
-                adopt(child)
-                model = selection
-                transcript.load(history)
-                draft = replacement
-                watch(child.id)
-                send()
+                open(child, fallbackModel: selection)
             } catch {
-                branching = false
                 submitting = false
                 activity = ""
                 failure = (userMessage(error), .reload)
@@ -234,21 +266,28 @@ final class Conversation {
 
     func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let model, !running, !loading, !loadFailed else { return }
-        if let editingID {
-            branch(at: editingID, replacement: text)
-            return
-        }
-        let messageID = unsent.flatMap { $0.text == text ? $0.id : nil } ?? OpenCodeClient.messageID()
-        unsent = (text, messageID)
+        let attachments = files
+        guard !text.isEmpty || !attachments.isEmpty, let model, !running, !loading, !loadFailed,
+            !importing, !pendingRevert
+        else { return }
+        let edit = editingID
+        let affected = composer.affected
+        let messageID = (matchesUnsent ? unsent?.id : nil) ?? OpenCodeClient.messageID()
+        unsent = (text, attachments.map(\.id), edit, messageID)
         failure = nil
+        attachmentError = nil
         loadFailed = false
         submitting = true
         activity = "正在发送"
         refresh?.cancel()
-        draft = ""
-        drafts.removeValue(forKey: id ?? "")
-        transcript.appendUser(id: messageID, text: text)
+        let original = transcript
+        if let edit {
+            transcript.truncate(from: edit)
+        } else {
+            composer.consume()
+            drafts.removeValue(forKey: id ?? "")
+        }
+        transcript.appendUser(id: messageID, text: text, files: attachments.map(Message.Attachment.init))
 
         let access: ToolAccess = automaticToolAccess ? .allow : .ask
         Task {
@@ -267,7 +306,13 @@ final class Conversation {
                     try await client.select(model, session: id)
                     lastSeenModel = model
                 }
-                try await client.prompt(text, session: id, messageID: messageID)
+                if edit != nil {
+                    try await client.replace(
+                        affected, session: id, text: text, messageID: messageID, files: attachments)
+                    composer.consume()
+                } else {
+                    try await client.prompt(text, session: id, messageID: messageID, files: attachments)
+                }
                 unsent = nil
                 submitting = false
                 busy = true
@@ -278,8 +323,15 @@ final class Conversation {
                 submitting = false
                 busy = false
                 activity = ""
-                transcript.remove(id: messageID)
-                draft = draft.isEmpty ? text : text + "\n" + draft
+                if edit != nil {
+                    transcript = original
+                    loading = true
+                    reload()
+                } else {
+                    transcript.remove(id: messageID)
+                    composer.files = attachments
+                    if !text.isEmpty { draft = draft.isEmpty ? text : text + "\n" + draft }
+                }
                 failure = (userMessage(error), .send)
             }
         }
@@ -323,6 +375,11 @@ final class Conversation {
                 adopt(session)
                 let waiting = queued.contains { $0.type == "user" }
                 transcript.load(messages, queued: queued, preservingStream: busy || waiting)
+                if let unsent, matchesUnsent, transcript.lines.contains(where: { $0.id == unsent.id }) {
+                    composer.consume()
+                    self.unsent = nil
+                    failure = nil
+                }
                 if loadFailed { failure = nil }
                 loadFailed = false
                 loading = false

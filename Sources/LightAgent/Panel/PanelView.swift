@@ -22,6 +22,7 @@ struct PanelView: View {
     let dismiss: () -> Void
     let resize: (PanelLayout) -> Void
     let pinChanged: (Bool) -> Void
+    let chooseFiles: () -> Void
     let permission: () -> Void
     @State private var inputHeight = Composer.minHeight
     @State private var transcriptHeight: CGFloat = 0
@@ -30,8 +31,10 @@ struct PanelView: View {
 
     private var chat: Conversation { assistant.chat }
     private var translating: Bool { assistant.isTranslation }
+    private var showFiles: Bool { !translating && (!chat.files.isEmpty || chat.importing) }
     private var hint: String? { translating ? assistant.selectionHint : nil }
     private var warning: String? {
+        if let warning = assistant.fileWarning { return warning }
         if let error = assistant.error { return error }
         if let hint { return hint }
         if !assistant.connecting && assistant.selected != nil && assistant.selectedModel == nil
@@ -45,6 +48,7 @@ struct PanelView: View {
     private var layout: PanelLayout {
         var extra: CGFloat = warning == nil ? 0 : 49
         if assistant.editingID != nil { extra += 32 }
+        if showFiles { extra += AttachmentStrip.height + 5 }
         if !translating {
             if chat.permission != nil { extra += 156 } else if chat.form != nil { extra += 222 }
         }
@@ -61,6 +65,9 @@ struct PanelView: View {
                 { height in
                     transcriptHeight = min(height, 364)
                 }
+                // Reattach WebKit's transparent surface after an appearance change.
+                // The old surface can go blank while its DOM is still live.
+                .id(scheme)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if !translating {
@@ -165,16 +172,24 @@ struct PanelView: View {
                 .foregroundStyle(hint != nil ? Color.secondary : Color.orange)
             Text(message).lineLimit(2).font(.system(size: 12.5)).textSelection(.enabled).help(message)
             Spacer(minLength: 0)
-            if assistant.error != nil {
+            if !translating && chat.attachmentError != nil {
+                SymbolButton("xmark", "忽略", size: 11) { chat.attachmentError = nil }
+            } else if !translating && chat.pendingRevert {
+                Button("刷新") { chat.reload() }
+            } else if assistant.fileWarning != nil {
+                Button("选择模型") { assistant.popover = .models }
+            } else if assistant.error != nil {
                 if assistant.canRetry { Button("重试", action: assistant.retry) }
             } else if hint != nil && assistant.needsPermission {
                 Button("打开设置", action: permission)
             } else if hint == nil && message != assistant.shortcutWarning {
                 Button("选择模型") { assistant.popover = .models }
             }
-            if message == assistant.shortcutWarning {
+            if assistant.fileWarning == nil && message == assistant.shortcutWarning {
                 SymbolButton("xmark", "知道了", size: 11) { assistant.shortcutWarning = nil }
-            } else if hint != nil || (translating ? assistant.translation.error != nil : chat.error != nil) {
+            } else if assistant.fileWarning == nil,
+                hint != nil || (translating ? assistant.translation.error != nil : chat.error != nil)
+            {
                 SymbolButton("xmark", "忽略", size: 11) {
                     assistant.selectionHint = nil
                     if translating { assistant.translation.error = nil } else { chat.dismissError() }
@@ -192,19 +207,25 @@ struct PanelView: View {
             if assistant.editingID != nil {
                 HStack(spacing: 6) {
                     Image(systemName: "pencil")
-                    Text(translating ? "编辑原文" : "编辑消息 · 发送后在新分支继续")
-                        .lineLimit(1)
+                    Text(
+                        translating
+                            ? "编辑原文"
+                            : chat.laterTurns > 0
+                                ? "发送后替换本轮及后续 \(chat.laterTurns) 轮对话" : "发送后替换本轮对话"
+                    )
+                    .lineLimit(1)
                     Spacer()
                     Button("取消", action: assistant.cancelEdit)
                         .buttonStyle(.link)
                         .help("取消编辑  Esc")
-                        .disabled(!translating && chat.branching)
+                        .disabled(!translating && !chat.canAttach)
                 }
                 .foregroundStyle(.secondary)
                 .font(.system(size: 12.5, weight: .medium))
                 .padding(.horizontal, 7)
                 .frame(height: 27)
             }
+            if showFiles { AttachmentStrip(chat: chat) }
             Composer(
                 text: Binding(
                     get: { assistant.draft },
@@ -212,7 +233,8 @@ struct PanelView: View {
                         assistant.draft = $0
                         if translating && !$0.isEmpty { assistant.selectionHint = nil }
                     }), height: $inputHeight, identity: identity, focusID: assistant.focusID, placeholder: placeholder,
-                editable: translating || !chat.branching, submit: assistant.submit,
+                editable: translating || !chat.submitting || chat.editingID == nil,
+                attach: { board in assistant.acceptAttachments(board) }, submit: assistant.submit,
                 dismiss: assistant.editingID == nil ? dismiss : assistant.cancelEdit
             )
             .frame(height: inputHeight)
@@ -236,6 +258,10 @@ struct PanelView: View {
 
     private var toolbar: some View {
         HStack(spacing: 3) {
+            if !translating {
+                SymbolButton("paperclip", "添加文件或图片  ⌘O", size: 16, action: chooseFiles)
+                    .disabled(!chat.canAttach)
+            }
             Button {
                 assistant.popover = .models
             } label: {

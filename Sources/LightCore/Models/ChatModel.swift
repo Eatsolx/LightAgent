@@ -22,8 +22,10 @@ public struct ChatModel: Decodable, Sendable, Equatable {
     public let name: String
     public let variants: [String]
     public let enabled: Bool
+    public let inputs: [String]?
 
-    private enum CodingKeys: CodingKey { case id, providerID, name, variants, enabled, type }
+    private enum CodingKeys: CodingKey { case id, providerID, name, variants, enabled, type, capabilities }
+    private struct Capabilities: Decodable { let input: [String]? }
     private struct Variant: Decodable { let id: String }
 
     public init(from decoder: Decoder) throws {
@@ -33,6 +35,7 @@ public struct ChatModel: Decodable, Sendable, Equatable {
         name = try values.decodeIfPresent(String.self, forKey: .name) ?? id
         variants = try values.decodeIfPresent([Variant].self, forKey: .variants)?.map(\.id) ?? []
         let type = try values.decodeIfPresent(String.self, forKey: .type) ?? "chat"
+        inputs = try values.decodeIfPresent(Capabilities.self, forKey: .capabilities)?.input
         enabled = try values.decodeIfPresent(Bool.self, forKey: .enabled) != false && type == "chat"
     }
 

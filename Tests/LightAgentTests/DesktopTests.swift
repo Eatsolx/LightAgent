@@ -58,6 +58,7 @@ struct DesktopTests {
         #expect(window.isKeyWindow && window.firstResponder === field)
         print("Compact panel: \(window.frame), key=\(window.isKeyWindow), focus=\(window.firstResponder === field)")
         try await snapshot(window, "compact")
+        try await checkAttachments(in: window, field: field, assistant: assistant, fixture: fixture)
         let pin = try #require(
             NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
@@ -100,7 +101,7 @@ struct DesktopTests {
         try await settle()
         try #require(assistant.chat.error == nil, "\(assistant.chat.error ?? "")")
         #expect(assistant.selected == session.model && assistant.selected?.variant == "high")
-        let web: WKWebView = try #require(descendant(of: window.contentView))
+        var web: WKWebView = try #require(descendant(of: window.contentView))
         try await waitForWeb(web, expected: 4)
         #expect(!web.isOpaque)
         #expect(window.frame.height < 514 && window.frame.height > 304)
@@ -110,9 +111,14 @@ struct DesktopTests {
         try await checkMathSelection(in: web)
         window.appearance = NSAppearance(named: .darkAqua)
         try await settle()
+        let darkWeb: WKWebView = try #require(descendant(of: window.contentView))
+        try await waitForWeb(darkWeb, expected: 4)
         #expect(window.level == .floating)
         try await snapshot(window, "dark")
         window.appearance = NSAppearance(named: .aqua)
+        try await settle()
+        web = try #require(descendant(of: window.contentView))
+        try await waitForWeb(web, expected: 4)
         try await checkCopy(in: web, fixture: fixture, assistant: assistant)
         try await checkActions(in: web, fixture: fixture, assistant: assistant)
         try await checkIncrementalUpdates(in: web, timeline: Timeline(assistant))
@@ -338,6 +344,27 @@ struct DesktopTests {
         #expect(!SelectionReader.copyTranscript(in: window))
     }
 
+    private func checkAttachments(
+        in window: NSWindow, field: PromptTextView, assistant: Assistant, fixture: Fixture
+    ) async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let image = fixture.root.appending(path: "截图.png")
+        let text = fixture.root.appending(path: "说明.md")
+        try Fixture.redImage().write(to: image)
+        try Data("# 说明".utf8).write(to: text)
+        board.writeObjects([image as NSURL, text as NSURL])
+        try #require(field.attach?(board) == true)
+        try await fixture.wait { !assistant.chat.importing }
+        try await settle()
+        #expect(assistant.chat.files.count == 2 && assistant.canSubmit)
+        #expect(window.frame.height >= 196 && window.firstResponder === field)
+        try await snapshot(window, "attachments")
+        for file in assistant.chat.files { assistant.chat.removeFile(file.id) }
+        try await settle()
+        #expect(window.frame.height == 150 && !assistant.canSubmit)
+    }
+
     private func checkActions(in web: WKWebView, fixture: Fixture, assistant: Assistant) async throws {
         let window = try #require(web.window as? FloatingPanel)
         let original = try #require(assistant.chat.transcript.lines.first)
@@ -521,6 +548,21 @@ struct DesktopTests {
     }
 
     private func checkIncrementalUpdates(in web: WKWebView, timeline: Timeline) async throws {
+        let file = try PromptFile(name: "sample.png", data: Fixture.redImage())
+        let preview = try #require(file.preview).base64EncodedString()
+        let rendered = try await web.callAsyncJavaScript(
+            """
+            const files = [{name: "截图.png", preview}, {name: "<b>说明</b>.md"}];
+            window.updateTranscript({key, unchanged: 2, actionsEnabled: true,
+              rows: [{id: "attachment", role: "user", text: "", files}], phase: ""});
+            const row = document.querySelector("#messages").lastElementChild;
+            const image = row.querySelector(".attachments img");
+            await image.decode();
+            return image.naturalWidth > 0 && row.querySelector(".content").hidden &&
+              row.querySelector(".attachments span:last-child").textContent.includes("<b>说明</b>.md") &&
+              row.querySelector(".copy-msg").disabled && !row.querySelector(".edit-msg").disabled;
+            """, arguments: ["key": timeline.key, "preview": preview], in: nil, contentWorld: .page)
+        #expect(rendered as? Bool == true)
         let result =
             try await web.callAsyncJavaScript(
                 """

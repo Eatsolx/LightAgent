@@ -43,6 +43,13 @@ public struct Session: Decodable, Sendable, Identifiable {
     private let permissions: [[String: String]]?
     private let parentID: String?
     let fork: Fork?
+    struct Revert: Decodable, Sendable {
+        let messageID: String
+        let snapshot: String?
+        let partID: String?
+    }
+    let revert: Revert?
+    public var hasPendingRevert: Bool { revert != nil }
     public let id: String
     public let title: String?
     public let model: ModelRef?

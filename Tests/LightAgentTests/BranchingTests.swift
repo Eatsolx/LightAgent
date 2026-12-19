@@ -7,8 +7,9 @@ import Testing
 struct BranchingTests {
     private let messages = "GET /api/session/ses_offline/message"
     private let fork = "POST /api/session/ses_offline/fork"
-    private let childHistory = "GET /api/session/ses_child/message"
-    private let childPrompt = "POST /api/session/ses_child/prompt"
+    private let stage = "POST /api/session/ses_offline/revert/stage"
+    private let prompt = "POST /api/session/ses_offline/prompt"
+    private let staged = #"{"data":{"messageID":"u","files":[]}}"#
 
     private func child(before id: String, directory: String = "/Examples") -> String {
         #"""
@@ -28,7 +29,7 @@ struct BranchingTests {
             """#
         fixture.plan(messages, [(200, recent), (200, older)])
         fixture.plan(fork, [(200, child(before: "next"))])
-        let result = try await fixture.client.fork("ses_offline", at: "original", point: .afterTurn)
+        let result = try await fixture.client.fork("ses_offline", at: "original")
         #expect(result.id == "ses_child" && result.originID == "ses_offline")
         let pages = fixture.requests.filter { $0.route == messages }
         try #require(pages.count == 2)
@@ -42,14 +43,14 @@ struct BranchingTests {
     @Test func lastTurnIncludesItsAnswerAndNeverResendsTheQuestion() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        let result = try await fixture.client.fork("ses_offline", at: "u", point: .afterTurn)
+        let result = try await fixture.client.fork("ses_offline", at: "u")
         #expect(result.id == "ses_child")
         let writes = fixture.requests.filter { $0.route.hasPrefix("POST ") }
         try #require(writes.count == 1 && writes[0].route == fork)
         #expect(try writes[0].decode([String: String].self).isEmpty)
     }
 
-    @Test func staleMessagesAttachmentsAndRepeatingCursorsNeverCreateBranches() async throws {
+    @Test func staleMessagesAndRepeatingCursorsNeverWrite() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
         let client = fixture.client
@@ -58,13 +59,13 @@ struct BranchingTests {
             """#
         fixture.plan(messages, Array(repeating: (200, page), count: 3))
         await #expect(throws: OpenCodeError.self) {
-            try await client.fork("ses_offline", at: "m", point: .beforeMessage)
+            try await client.replace(["m", "later"], session: "ses_offline", text: "new", messageID: "id", files: [])
         }
         await #expect(throws: OpenCodeError.self) {
-            try await client.fork("ses_offline", at: "missing", point: .afterTurn)
+            try await client.fork("ses_offline", at: "missing")
         }
         #expect(fixture.requests.filter { $0.route == messages }.count == 3)
-        #expect(!fixture.requests.contains { $0.route == fork })
+        #expect(!fixture.requests.contains { $0.route.hasPrefix("POST") })
     }
 
     @Test func wrongProjectOrBoundaryIsRejected() async throws {
@@ -73,15 +74,15 @@ struct BranchingTests {
         fixture.plan(fork, [(200, child(before: "u", directory: "/Other")), (200, child(before: "different"))])
         for _ in 0..<2 {
             await #expect(throws: OpenCodeError.self) {
-                try await fixture.client.fork("ses_offline", at: "u", point: .beforeMessage)
+                try await fixture.client.fork("ses_offline", at: "u")
             }
         }
         #expect(fixture.requests.filter { $0.route == fork }.count == 2)
-        #expect(!fixture.requests.contains { $0.route == childPrompt })
+        #expect(!fixture.requests.contains { $0.route.hasSuffix("/prompt") })
     }
 
     @MainActor
-    @Test func failedForkRetainsTheEditAndTheDisplacedDraft() async throws {
+    @Test func failedStageRetainsTheEditAndTheDisplacedDraft() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
         let assistant = Assistant(client: fixture.client, defaults: fixture.defaults)
@@ -92,21 +93,21 @@ struct BranchingTests {
         assistant.draft = "还没发的下一条"
         assistant.messageAction(.edit, id: "u", key: session.id)
         assistant.draft = "这次的修改"
-        fixture.plan(fork, [(409, #"{"message":"Session changed"}"#)])
+        fixture.plan(stage, [(409, #"{"message":"Session changed"}"#)])
         assistant.chat.send()
         assistant.chat.send()
         assistant.newChat()
-        try await fixture.wait { !assistant.chat.submitting }
+        try await fixture.wait { !assistant.chat.submitting && !assistant.chat.loading }
         #expect(assistant.chat.id == session.id && assistant.chat.error != nil)
         #expect(assistant.editingID == "u" && assistant.draft == "这次的修改")
         #expect(assistant.chat.transcript.lines == original)
-        #expect(fixture.requests.filter { $0.route.hasPrefix("POST ") }.map(\.route) == [fork])
+        #expect(fixture.requests.filter { $0.route.hasPrefix("POST ") }.map(\.route) == [stage])
         assistant.cancelEdit()
         #expect(assistant.draft == "还没发的下一条")
     }
 
     @MainActor
-    @Test func failedEditedPromptCanRetryInTheSameBranchWithoutTouchingTheOriginal() async throws {
+    @Test func failedEditedPromptRestoresHistoryAndRetriesInPlace() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
         let session = try await fixture.client.session("ses_offline")
@@ -117,25 +118,36 @@ struct BranchingTests {
         assistant.draft = "保留在原对话"
         assistant.messageAction(.edit, id: "u", key: session.id)
         assistant.draft = "修订后的问题"
-        fixture.plan(fork, [(200, child(before: "u"))])
-        fixture.plan(childHistory, [(200, #"{"data":[],"cursor":{}}"#)])
-        fixture.plan("POST /api/session/ses_child/model", [(200, "{}")])
-        fixture.plan(childPrompt, [(503, "{}"), (503, "{}")])
+        let base = #""id":"ses_offline","time":{"updated":1},"location":{"directory":"/Examples"}"#
+        let model = #"{"providerID":"openai","id":"gpt-6.3-astra","variant":"high"}"#
+        let current = #"{"data":{\#(base),"model":\#(model)}}"#
+        let pending = #"{"data":{\#(base),"revert":{"messageID":"u"}}}"#
+        let clear = "DELETE /api/session/ses_offline/revert"
+        fixture.plan(
+            "GET /api/session/ses_offline",
+            [
+                (200, current), (200, pending), (200, current),
+                (200, current), (200, pending), (200, current),
+            ])
+        fixture.plan(stage, [(200, staged), (200, staged)])
+        fixture.plan(clear, [(204, ""), (204, "")])
+        fixture.plan(prompt, [(503, "{}"), (503, "{}")])
         assistant.chat.send()
-        try await fixture.wait { !assistant.running }
-        try #require(assistant.chat.id == "ses_child" && assistant.canRetry)
-        #expect(assistant.draft == "修订后的问题" && assistant.editingID == nil)
-        #expect(assistant.chat.transcript.lines.isEmpty)
+        try await fixture.wait { !assistant.running && !assistant.chat.loading }
+        try #require(assistant.chat.id == session.id && assistant.canRetry)
+        #expect(assistant.draft == "修订后的问题" && assistant.editingID == "u")
+        #expect(assistant.chat.transcript.lines == original)
         assistant.retry()
-        try await fixture.wait { !assistant.running }
+        try await fixture.wait { !assistant.running && !assistant.chat.loading }
         let writes = fixture.requests.filter { !$0.route.hasPrefix("GET ") }
-        try #require(writes.map(\.route) == [fork, "POST /api/session/ses_child/model", childPrompt, childPrompt])
-        #expect(try writes[0].decode([String: String].self) == ["before": "u"])
-        let prompt = try writes[2].decode([String: String].self)
-        #expect(prompt["text"] == "修订后的问题" && prompt["id"] != nil)
-        #expect(try writes[3].decode([String: String].self) == prompt)
-        assistant.open(session)
-        try await fixture.wait { !assistant.chat.loading }
+        try #require(writes.map(\.route) == [stage, prompt, clear, stage, prompt, clear])
+        struct Stage: Decodable { let messageID: String; let files: Bool }
+        let body = try writes[0].decode(Stage.self)
+        #expect(body.messageID == "u" && !body.files)
+        let sent = try writes[1].decode([String: String].self)
+        #expect(sent["text"] == "修订后的问题" && sent["id"] != nil)
+        #expect(try writes[4].decode([String: String].self) == sent)
+        assistant.cancelEdit()
         #expect(assistant.draft == "保留在原对话" && assistant.chat.transcript.lines == original)
     }
 }

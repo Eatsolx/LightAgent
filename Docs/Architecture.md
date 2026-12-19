@@ -33,11 +33,14 @@ LightAgent 是一个 Swift Package。`LightAgent` 负责菜单栏、浮窗和交
 
 小窗可见时监听 `/api/event`。[`Transcript`](../Sources/LightCore/Chat/Transcript.swift) 按消息 ID 和内容序号合并文本增量。切换会话时丢弃旧请求，收起窗口时断开事件流。重连和生成结束时重新读取消息及待处理队列，用服务的持久记录校准本地显示。
 
-[`Branching.swift`](../Sources/LightCore/OpenCode/Branching.swift) 向服务分页查询用户消息，以实际消息 ID 确定边界。OpenCode 的 `before` 参数不包含边界消息：
+[`PromptFile`](../Sources/LightCore/Chat/PromptFile.swift) 在添加附件时读取内容。提交时向 `prompt` 传递文件名和 data URI，重试复用相同内容。历史只向 WebKit 传递名称和缩略图。编辑时向 OpenCode 重新请求该消息的附件数据，不读取历史路径。
+
+[`Branching.swift`](../Sources/LightCore/OpenCode/Branching.swift) 分页查询用户消息。编辑重发前核对受影响的问题 ID、待处理队列和会话状态。在原会话调用 `revert/stage`，指定被编辑的问题 ID 和 `files: false`。下一条 `prompt` 被接受时提交历史变更；提交失败时检查并清除仍然匹配的暂存边界。
+
+仅点击 Fork 时创建分支。OpenCode 的 `before` 参数不包含边界消息：
 
 | 操作 | `POST /api/session/{id}/fork` 的请求体 |
 | --- | --- |
-| 编辑并发送 | `{"before":"被编辑的问题 ID"}`，新分支加载后提交修改 |
 | 从中间一轮 Fork | `{"before":"下一条问题 ID"}`，保留整个当前轮次 |
 | 从最后一轮 Fork | `{}`，复制到当前末尾 |
 

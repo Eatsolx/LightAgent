@@ -204,9 +204,14 @@ public actor OpenCodeClient {
         return "msg_" + String(format: "%012llx", timestamp) + suffix
     }
 
-    public func prompt(_ text: String, session id: String, messageID: String) async throws {
+    public func prompt(_ text: String, session id: String, messageID: String, files: [PromptFile] = []) async throws {
+        struct Prompt: Encodable {
+            let text: String
+            let id: String
+            let files: [PromptFile]?
+        }
         // A repeated submission with the same message ID is idempotent.
-        let body = ["text": text, "id": messageID]
+        let body = Prompt(text: text, id: messageID, files: files.isEmpty ? nil : files)
         let data = try await perform(["session", id, "prompt"], method: "POST", body: body)
         _ = try decode(Envelope<QueuedMessage>.self, data)
     }

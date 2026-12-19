@@ -165,7 +165,7 @@ struct TranscriptView: NSViewRepresentable {
                 guard let command = MessageAction(rawValue: type), let key = body["key"] as? String,
                     let id = body["id"] as? String, let current, current.key == key, current.actionsEnabled,
                     let line = current.rows.first(where: { $0.id == id }), line.role == .user,
-                    command == .edit ? !line.hasAttachments : !current.translation
+                    command == .edit ? !line.hasReferences : !current.translation
                 else { return }
                 action?(command, id, key)
             case "earlier": earlier?()
@@ -224,7 +224,12 @@ struct TranscriptView: NSViewRepresentable {
             let forceBottom = user != lastUser && (current.translation || current.rows.last?.role == .user)
             lastUser = user
             let rows: [[String: Any]] = current.rows.dropFirst(unchanged).map {
-                ["id": $0.id, "role": $0.role.rawValue, "text": $0.text, "hasAttachments": $0.hasAttachments]
+                [
+                    "id": $0.id, "role": $0.role.rawValue, "text": $0.text, "hasReferences": $0.hasReferences,
+                    "files": $0.files.map {
+                        ["name": $0.name ?? "附件", "preview": $0.preview?.base64EncodedString() ?? ""]
+                    },
+                ]
             }
             let payload: [String: Any] = [
                 "rows": rows, "unchanged": unchanged, "key": current.key,

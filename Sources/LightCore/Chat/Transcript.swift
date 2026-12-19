@@ -5,13 +5,15 @@ public struct Line: Equatable, Identifiable, Sendable {
     public let id: String
     public let role: Role
     public var text: String
-    public let hasAttachments: Bool
+    public let files: [Message.Attachment]
+    public let hasReferences: Bool
 
-    public init(id: String, role: Role, text: String, hasAttachments: Bool = false) {
+    public init(id: String, role: Role, text: String, files: [Message.Attachment] = [], hasReferences: Bool = false) {
         self.id = id
         self.role = role
         self.text = text
-        self.hasAttachments = hasAttachments
+        self.files = files
+        self.hasReferences = hasReferences
     }
 }
 
@@ -30,9 +32,10 @@ public struct Transcript: Sendable {
         for message in messages.reversed() {
             switch message.type {
             case "user":
-                let files = (message.files ?? []).map { "📎 \($0.name ?? "附件")" }
-                let text = ([message.text ?? ""] + files).filter { !$0.isEmpty }.joined(separator: "\n")
-                output.append(Line(id: message.id, role: .user, text: text, hasAttachments: message.hasAttachments))
+                output.append(
+                    Line(
+                        id: message.id, role: .user, text: message.text ?? "", files: message.files ?? [],
+                        hasReferences: message.hasReferences))
             case "assistant":
                 let parts = (message.content ?? []).compactMap { $0.type == "text" ? $0.text : nil }
                 let text = parts.joined(separator: "\n\n")
@@ -97,7 +100,7 @@ public struct Transcript: Sendable {
         }
         lines = fresh
         for item in queued where item.type == "user" {
-            if let text = item.payload?.text { appendUser(id: item.id, text: text) }
+            if let text = item.payload?.text { appendUser(id: item.id, text: text, files: item.payload?.files ?? []) }
         }
     }
 
@@ -112,8 +115,14 @@ public struct Transcript: Sendable {
         loadedOlder = true
     }
 
-    public mutating func appendUser(id: String, text: String) {
-        if !lines.contains(where: { $0.id == id }) { lines.append(Line(id: id, role: .user, text: text)) }
+    public mutating func appendUser(id: String, text: String, files: [Message.Attachment] = []) {
+        if !lines.contains(where: { $0.id == id }) { lines.append(Line(id: id, role: .user, text: text, files: files)) }
+    }
+
+    public mutating func truncate(from id: String) {
+        guard let index = lines.firstIndex(where: { $0.id == id }) else { return }
+        lines.removeSubrange(index...)
+        fragments.removeAll()
     }
 
     public mutating func remove(id: String) {
@@ -126,7 +135,7 @@ public struct Transcript: Sendable {
         if event.type == "session.inbox.enqueued", let id = data.inboxID,
             data.item?.type == "user", let text = data.item?.payload?.text
         {
-            appendUser(id: id, text: text)
+            appendUser(id: id, text: text, files: data.item?.payload?.files ?? [])
             return
         }
         if event.type == "session.inbox.cancelled", let id = data.inboxID {

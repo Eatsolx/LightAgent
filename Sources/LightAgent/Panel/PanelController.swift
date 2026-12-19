@@ -39,7 +39,7 @@ final class FloatingPanel: NSPanel {
             }
             let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
             if let key = event.charactersIgnoringModifiers?.lowercased() {
-                if mods == .command && ["w", "n", "k", "t", "q"].contains(key) {
+                if mods == .command && ["w", "n", "k", "t", "q", "o"].contains(key) {
                     command?(key)
                     return
                 }
@@ -108,15 +108,38 @@ final class PanelController: NSObject, NSWindowDelegate {
                 DispatchQueue.main.async { self?.resize(size) }
             },
             pinChanged: { [weak self] in self?.updateLevel($0) },
+            chooseFiles: { [weak self] in self?.chooseFiles() },
             permission: { [weak self] in
                 self?.hide()
                 SelectionReader.openSettings()
             })
         let hosting = NSHostingView(rootView: root)
         hosting.sizingOptions = []
+        let drop = AttachmentDropView(frame: window.contentLayoutRect)
+        drop.assistant = assistant
+        drop.registerForDraggedTypes(AttachmentSource.types)
         window.contentView = GlassSurface.make(
-            frame: window.contentLayoutRect, radius: GlassSurface.panelRadius,
-            content: hosting)
+            frame: window.contentLayoutRect, radius: GlassSurface.panelRadius, content: hosting, container: drop)
+    }
+
+    private func chooseFiles() {
+        guard !assistant.isTranslation, assistant.chat.canAttach, window.attachedSheet == nil else { return }
+        let picker = NSOpenPanel()
+        picker.allowsMultipleSelection = true
+        picker.canChooseDirectories = false
+        picker.prompt = "添加"
+        picker.message = "选择图片、PDF、文本或代码文件，合计最多 20 MB"
+        let id = assistant.chat.id
+        let edit = assistant.editingID
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await picker.beginSheetModal(for: window)
+            assistant.focusID += 1
+            guard result == .OK, !assistant.isTranslation, assistant.chat.id == id, assistant.editingID == edit else {
+                return
+            }
+            assistant.chat.attach(picker.urls.map(AttachmentSource.file))
+        }
     }
 
     private func command(_ name: String) {
@@ -132,6 +155,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         case "w": hide()
         case "q": NSApp.terminate(nil)
         case "n": assistant.newConversation()
+        case "o": chooseFiles()
         case "k":
             guard assistant.isTranslation || !assistant.chat.submitting else { return }
             assistant.popover = assistant.popover == .history ? nil : .history
@@ -162,13 +186,16 @@ final class PanelController: NSObject, NSWindowDelegate {
             clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [
                 .leftMouseDown, .rightMouseDown, .otherMouseDown,
             ]) { [weak self] _ in
-                guard let self, !self.assistant.pinned, self.window.isVisible else { return }
+                guard let self, !self.assistant.pinned, self.window.isVisible, self.window.attachedSheet == nil else {
+                    return
+                }
                 self.hide(restore: false)
             }
         }
     }
 
     func hide(restore: Bool = true) {
+        if let picker = window.attachedSheet as? NSOpenPanel { picker.cancel(nil) }
         assistant.popover = nil
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
         clickMonitor = nil

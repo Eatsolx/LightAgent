@@ -31,8 +31,8 @@
     if (!node.classList.contains("user")) return;
     node.classList.toggle("editing", node.dataset.id === editingID);
     const edit = node.querySelector(".edit-msg");
-    edit.disabled = !actionsEnabled || node.hasAttachments;
-    edit.title = node.hasAttachments ? "带附件的消息请在 OpenCode 中编辑" : translation ? "编辑原文" : "编辑消息";
+    edit.disabled = !actionsEnabled || node.hasReferences;
+    edit.title = node.hasReferences ? "含 Agent 或技能引用，请在 OpenCode 中编辑" : translation ? "编辑原文" : "编辑消息";
     const fork = node.querySelector(".fork-msg");
     if (fork) fork.disabled = !actionsEnabled;
   }
@@ -99,7 +99,31 @@
   function write(node, row) {
     const box = node.firstChild;
     node.source = row.text;
-    node.hasAttachments = !!row.hasAttachments;
+    node.hasReferences = !!row.hasReferences;
+    node.files = JSON.stringify(row.files);
+    node.querySelector(".attachments")?.remove();
+    if (row.role === "user" && row.files?.length) {
+      const files = document.createElement("div");
+      files.className = "attachments";
+      for (const file of row.files) {
+        const label = document.createElement("span");
+        label.textContent = file.name;
+        label.title = file.name;
+        if (file.preview) {
+          const image = document.createElement("img");
+          image.src = "data:image/jpeg;base64," + file.preview;
+          image.alt = file.name;
+          label.prepend(image);
+        } else {
+          label.prepend("📎 ");
+        }
+        files.append(label);
+      }
+      box.after(files);
+    }
+    box.hidden = !row.text && !!row.files?.length;
+    const copy = node.querySelector(".copy-msg");
+    if (copy) copy.disabled = !row.text;
     updateTools(node);
     try {
       if (row.role === "notice") {
@@ -193,7 +217,8 @@
       const index = unchanged + offset;
       const existing = old.get(row.id);
       const node = existing || makeRow(row);
-      if (existing && (existing.source !== row.text || existing.hasAttachments !== !!row.hasAttachments)) write(node, row);
+      if (existing && (existing.source !== row.text || existing.hasReferences !== !!row.hasReferences ||
+          existing.files !== JSON.stringify(row.files))) write(node, row);
       if (node !== nodes[index]) messages.insertBefore(node, nodes[index] || null);
       old.delete(row.id);
     });

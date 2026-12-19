@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import LightCore
 import Observation
 
@@ -66,9 +66,35 @@ final class Assistant {
         }
     }
     var error: String? { (isTranslation ? translation.error : chat.error) ?? connectionError }
+    var fileWarning: String? {
+        guard !isTranslation else { return nil }
+        if let error = chat.attachmentError { return error }
+        if chat.pendingRevert { return "当前会话有未完成的撤回，请先在 OpenCode 中处理，再刷新会话。" }
+        guard let inputs = selectedModel?.inputs else { return nil }
+        if chat.files.contains(where: { $0.mime.hasPrefix("image/") }), !inputs.contains("image") {
+            return "当前模型不支持图片，请切换模型或移除图片。"
+        }
+        if chat.files.contains(where: { $0.mime == "application/pdf" }), !inputs.contains("pdf") {
+            return "当前模型不支持 PDF，请切换模型或移除 PDF。"
+        }
+        return nil
+    }
+
+    func acceptAttachments(_ board: NSPasteboard) -> Bool {
+        guard !isTranslation, chat.canAttach else { return false }
+        let sources = AttachmentSource.read(board)
+        guard !sources.isEmpty else { return false }
+        chat.attach(sources)
+        focusID += 1
+        return true
+    }
+
     var canSubmit: Bool {
-        (isTranslation || (!chat.running && !chat.loading && !chat.loadFailed)) && selectedModel != nil
-            && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard selectedModel != nil else { return false }
+        let hasText = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if isTranslation { return hasText }
+        return !chat.running && !chat.loading && !chat.loadFailed && !chat.importing && fileWarning == nil
+            && (hasText || !chat.files.isEmpty)
     }
 
     func connect() {
@@ -275,7 +301,7 @@ final class Assistant {
         if isTranslation, translation.error != nil {
             return translation.canEdit && translation.draft.isEmpty
         }
-        if !isTranslation, chat.error != nil { return chat.canRetry }
+        if !isTranslation, chat.error != nil { return chat.canRetry && fileWarning == nil }
         return connectionError != nil && !connecting
     }
 
