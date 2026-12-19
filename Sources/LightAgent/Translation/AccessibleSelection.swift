@@ -14,6 +14,11 @@ struct SelectionTarget: Sendable, Equatable {
 enum AccessibleSelection: Equatable, Sendable {
     case blocked, empty, unknown, selected, text(String)
 
+    enum Purpose: Equatable, Sendable {
+        case offer(bundleIdentifier: String?)
+        case readText
+    }
+
     var canOfferTranslation: Bool {
         switch self {
         case .selected, .unknown, .text: true
@@ -21,7 +26,17 @@ enum AccessibleSelection: Equatable, Sendable {
         }
     }
 
-    @concurrent static func inspect(_ target: SelectionTarget, readText: Bool) async -> Self {
+    // Finder exposes even unedited file names as AXTextField. Opening a folder
+    // may also replace the entire view before our delayed hit test runs.
+    static func finderSelection(atPointer info: [String: AnyObject], isFocused: Bool) -> Self {
+        guard isFocused, let role = info[kAXRoleAttribute] as? String,
+            role == kAXTextFieldRole || role == kAXTextAreaRole,
+            let ranges = selectionRanges(in: info), !ranges.isEmpty
+        else { return .empty }
+        return .selected
+    }
+
+    @concurrent static func inspect(_ target: SelectionTarget, for purpose: Purpose) async -> Self {
         guard !Task.isCancelled, AXIsProcessTrusted(), !IsSecureEventInputEnabled(), target.pid > 0,
             target.pid != ProcessInfo.processInfo.processIdentifier
         else { return .blocked }
@@ -62,6 +77,10 @@ enum AccessibleSelection: Equatable, Sendable {
                 current = element(info[kAXParentAttribute])
             }
         }
+        if purpose == .offer(bundleIdentifier: "com.apple.finder") {
+            guard let hit, let focus, let info = candidates.first?.1 else { return .empty }
+            return finderSelection(atPointer: info, isFocused: CFEqual(hit, focus))
+        }
         var knownEmpty = false
         var selected = false
         for (node, info) in candidates {
@@ -73,7 +92,7 @@ enum AccessibleSelection: Equatable, Sendable {
             if let marker {
                 if hasSelection(marker) { selected = true } else { knownEmpty = true }
             }
-            if readText {
+            if purpose == .readText {
                 if let ranges, ranges.count > 1, let text = strings(for: ranges, in: node) { return .text(text) }
                 if let text = SelectionReader.clean(value(kAXSelectedTextAttribute, of: node) as? String) {
                     return .text(text)

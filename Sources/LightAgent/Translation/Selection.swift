@@ -44,7 +44,7 @@ enum SelectionReader {
 
     @MainActor static func read(_ target: SelectionTarget) async -> String? {
         guard !Task.isCancelled, isFrontmost(target) else { return nil }
-        let selection = await AccessibleSelection.inspect(target, readText: true)
+        let selection = await AccessibleSelection.inspect(target, for: .readText)
         guard !Task.isCancelled, isFrontmost(target) else { return nil }
         return await resolve(selection) { await SelectionCopy.read(pid: target.pid) }
     }
@@ -157,14 +157,15 @@ final class SelectionBubble {
             (hypot(point.x - start.x, point.y - start.y) > 4 || event.clickCount >= 2
                 || event.modifierFlags.contains(.shift)),
             AXIsProcessTrusted(),
-            let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            let app = NSWorkspace.shared.frontmostApplication
         else { return }
-        let source = SelectionTarget(pid: pid, point: event.cgEvent?.location)
+        let source = SelectionTarget(pid: app.processIdentifier, point: event.cgEvent?.location)
+        let purpose = AccessibleSelection.Purpose.offer(bundleIdentifier: app.bundleIdentifier)
         pending?.cancel()
         pending = Task {
             try? await Task.sleep(for: .milliseconds(135))
             guard !Task.isCancelled, SelectionReader.isFrontmost(source) else { return }
-            let result = await AccessibleSelection.inspect(source, readText: false)
+            let result = await AccessibleSelection.inspect(source, for: purpose)
             guard result.canOfferTranslation, !Task.isCancelled, SelectionReader.isFrontmost(source) else { return }
             target = source
             await present(at: point)

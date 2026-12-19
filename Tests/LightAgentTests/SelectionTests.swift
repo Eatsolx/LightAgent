@@ -27,8 +27,32 @@ struct SelectionTests {
         #expect(!AccessibleSelection.empty.canOfferTranslation)
         #expect(!AccessibleSelection.blocked.canOfferTranslation)
         let own = SelectionTarget(pid: ProcessInfo.processInfo.processIdentifier, point: .zero)
-        #expect(await AccessibleSelection.inspect(own, readText: true) == .blocked)
+        #expect(await AccessibleSelection.inspect(own, for: .readText) == .blocked)
         #expect(await SelectionCopy.read(pid: own.pid) == nil)
+    }
+
+    @Test func finderOnlyOffersTranslationForSelectedTextInTheFocusedEditor() throws {
+        var selection = CFRange(location: 0, length: 4)
+        var caret = CFRange(location: 4, length: 0)
+        let selected = try #require(AXValueCreate(.cfRange, &selection))
+        let empty = try #require(AXValueCreate(.cfRange, &caret))
+        func offers(_ role: String, focused: Bool = true, range: AXValue? = nil) -> Bool {
+            var info: [String: AnyObject] = [kAXRoleAttribute: role as NSString]
+            info[kAXSelectedTextRangeAttribute] = range
+            return AccessibleSelection.finderSelection(atPointer: info, isFocused: focused).canOfferTranslation
+        }
+
+        // Navigation, file selection, and a file label under the pointer.
+        #expect(!AccessibleSelection.finderSelection(atPointer: [:], isFocused: false).canOfferTranslation)
+        #expect(!offers(kAXOutlineRole))
+        #expect(!offers(kAXListRole, range: selected))
+        #expect(!offers(kAXStaticTextRole, range: selected))
+        #expect(!offers(kAXTextFieldRole, focused: false, range: selected))
+        // Rename and search still support actual text selection.
+        #expect(!offers(kAXTextFieldRole))
+        #expect(!offers(kAXTextFieldRole, range: empty))
+        #expect(offers(kAXTextFieldRole, range: selected))
+        #expect(offers(kAXTextAreaRole, range: selected))
     }
 
     @Test func accessibilityRange() throws {
