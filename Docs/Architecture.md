@@ -64,4 +64,4 @@ LightAgent 是一个 Swift Package。`LightAgent` 负责菜单栏、浮窗和交
 
 [`Translation`](../Sources/LightAgent/Translation/Translation.swift) 按发送顺序保存每条原文和对应的请求状态。请求完成后更新原来的位置，因此后发的译文先返回也不会错位。编辑、重试和更换目标语言会替换对应的条目。清空会话会取消其中的任务并清除草稿。
 
-每次划词都在本机重新识别语言。`/api/experimental/generate/text` 只接收本次原文和要求保留公式、代码的提示词，不接收历史译文，也不创建 OpenCode 会话。只有服务明确在生成前拒绝请求时才有限重试，超时不会自动重发。
+每次划词都在本机重新识别语言。`/api/experimental/generate/text` 只接收本次原文和要求保留公式、代码的提示词，不接收历史译文，也不创建 OpenCode 会话。首次请求遇到模型目录或生成权限暂时不同步时可重试一次。若 OpenCode 返回 `502 ECONNRESET`，翻译会延迟重试。每条翻译合计最多自动重试两次，沿用原文、模型和思考等级。超时或取消后不会自动重发。此策略不用于普通对话。

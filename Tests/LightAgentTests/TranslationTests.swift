@@ -3,11 +3,12 @@ import LightCore
 import Testing
 @testable import LightAgent
 
-@Test func translationRetriesOnlyAnExplicitPreGenerationRejection() async throws {
-    struct Body: Decodable, Equatable {
-        let model: ModelRef
-        let prompt: String
-    }
+private struct GenerationBody: Decodable, Equatable {
+    let model: ModelRef
+    let prompt: String
+}
+
+@Test func translationRetriesPreGenerationRejectionsOnlyOnce() async throws {
     let fixture = try Fixture()
     defer { fixture.close() }
     let route = "POST /api/experimental/generate/text"
@@ -19,7 +20,7 @@ import Testing
     let success = #"{"data":{"text":"早上好。 "}}"#
     fixture.plan(route, [(502, scope), (200, success)])
     #expect(try await generate() == "早上好。")
-    let calls = try requests.map { try $0.decode(Body.self) }
+    let calls = try requests.map { try $0.decode(GenerationBody.self) }
     try #require(calls.count == 2)
     #expect(calls[0] == calls[1])
     #expect(calls[0].model == .luna && calls[0].prompt.contains("Good morning."))
@@ -28,7 +29,10 @@ import Testing
     await #expect(throws: OpenCodeError.self) { try await generate() }
     #expect(requests.count == 2)
 
-    for rejection in [(401, scope), (502, #"{"message":"quota"}"#), (200, #"{"data":{"text":""}}"#)] {
+    for rejection in [
+        (401, scope), (502, #"{"message":"quota"}"#), (502, #"{"message":"ETIMEDOUT"}"#),
+        (403, #"{"message":"ECONNRESET"}"#), (200, #"{"data":{"text":""}}"#),
+    ] {
         fixture.plan(route, [rejection, (200, success)])
         await #expect(throws: OpenCodeError.self) { try await generate() }
         #expect(requests.count == 1)
@@ -39,12 +43,68 @@ import Testing
 @MainActor
 struct TranslationHistoryTests {
     private let route = "POST /api/experimental/generate/text"
+    private let reset = (
+        502,
+        #"{"message":"ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"}"#
+    )
+
+    @Test func connectionResetAfterCatalogRefreshRecoversInPlace() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        fixture.plan(
+            route,
+            [(404, #"{"message":"Model not found"}"#), reset, (200, #"{"data":{"text":"根据面积公式，"}}"#)])
+        let assistant = Assistant(client: fixture.client, defaults: fixture.defaults)
+        assistant.translateSelection("By the area formula,")
+        try await fixture.wait { !assistant.running }
+        #expect(assistant.error == nil)
+        #expect(assistant.translation.lines.map(\.text) == ["By the area formula,", "根据面积公式，"])
+        let calls = try fixture.requests.filter { $0.route == route }.map { try $0.decode(GenerationBody.self) }
+        try #require(calls.count == 3)
+        #expect(calls[0] == calls[1] && calls[1] == calls[2] && calls[2].model == .luna)
+    }
+
+    @Test func repeatedResetsAllowManualRetryWithoutDuplicatingTheSource() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        fixture.plan(route, [reset, reset, reset, (200, #"{"data":{"text":"你好"}}"#)])
+        let assistant = Assistant(client: fixture.client, defaults: fixture.defaults)
+        assistant.translateSelection("Hello")
+        let id = assistant.translation.sourceID
+        try await fixture.wait { !assistant.running }
+        #expect(fixture.requests.filter { $0.route == route }.count == 3)
+        #expect(assistant.error == "模型连接中断，请稍后重试。" && assistant.canRetry)
+        assistant.retry()
+        try await fixture.wait { !assistant.running }
+        #expect(assistant.error == nil && assistant.translation.sourceID == id)
+        #expect(assistant.translation.lines.map(\.text) == ["Hello", "你好"])
+    }
+
+    @Test func stoppingDuringResetBackoffPreventsAnotherRequest() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        fixture.plan(route, [reset, (200, #"{"data":{"text":"你好"}}"#)])
+        let thread = Translation(client: fixture.client)
+        thread.run("Hello")
+        try await fixture.wait { fixture.requests.contains { $0.route == route } }
+        thread.stop()
+        try await Task.sleep(for: .milliseconds(750))
+        #expect(fixture.requests.filter { $0.route == route }.count == 1)
+        #expect(thread.error == nil && thread.lines.last?.text == "已停止翻译")
+    }
+
+    @Test func providerResetDoesNotReplayChat() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let prompt = "POST /api/session/ses_offline/prompt"
+        fixture.plan(prompt, [reset])
+        await #expect(throws: OpenCodeError.self) {
+            try await fixture.client.prompt("Hello", session: "ses_offline", messageID: OpenCodeClient.messageID())
+        }
+        #expect(fixture.requests.filter { $0.route == prompt }.count == 1)
+    }
 
     @Test func selectionsAndManualInputShareOneThreadWithoutSharingPrompts() async throws {
-        struct Generation: Decodable {
-            let model: ModelRef
-            let prompt: String
-        }
         let fixture = try Fixture()
         defer { fixture.close() }
         fixture.plan(
@@ -78,7 +138,7 @@ struct TranslationHistoryTests {
         #expect(assistant.draft == "Translation draft")
         assistant.missingSelection(needsPermission: false)
         #expect(Timeline(assistant).rows == final.rows && assistant.draft == "Translation draft")
-        let calls = try fixture.requests.filter { $0.route == route }.map { try $0.decode(Generation.self) }
+        let calls = try fixture.requests.filter { $0.route == route }.map { try $0.decode(GenerationBody.self) }
         try #require(calls.count == 3)
         #expect(calls.allSatisfy { $0.model == .luna })
         for (index, call) in calls.enumerated() {

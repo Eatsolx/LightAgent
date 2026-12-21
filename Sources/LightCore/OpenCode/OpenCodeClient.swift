@@ -253,28 +253,40 @@ public actor OpenCodeClient {
         struct Output: Decodable { let text: String }
         let body = Generation(model: model, prompt: target.prompt(for: text))
         let path = ["experimental", "generate", "text"]
-        let result: Data
-        do {
-            result = try await perform(path, method: "POST", body: body, timeout: 120)
-        } catch let error as OpenCodeError {
-            // OpenCode's catalog and provider credentials may be temporarily
-            // out of sync. Only replay an explicit pre-generation rejection,
-            // once, with the original prompt and model. Never replay timeouts.
-            guard case let .server(code, message) = error else { throw error }
-            if code == 404, message.contains("Model not found") {
-                guard try await models().contains(where: { $0.key == model.key }) else { throw error }
-            } else {
-                guard code == 502, model.providerID == "openai",
-                    message.contains("Missing scopes: api.responses.write")
-                else { throw error }
+        var retries = 0
+        while true {
+            try Task.checkCancellation()
+            let result: Data
+            do {
+                result = try await perform(path, method: "POST", body: body, timeout: 120)
+            } catch let error as OpenCodeError {
+                let delay = try await translationRetryDelay(error, model: model, retries: retries)
+                try await Task.sleep(for: delay)
+                retries += 1
+                continue
             }
-            try await Task.sleep(for: .milliseconds(400))
-            result = try await perform(path, method: "POST", body: body, timeout: 120)
+            let translation = try decode(Envelope<Output>.self, result).data.text.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            guard !translation.isEmpty else { throw OpenCodeError.emptyTranslation }
+            return translation
         }
-        let translation = try decode(Envelope<Output>.self, result).data.text.trimmingCharacters(
-            in: .whitespacesAndNewlines)
-        guard !translation.isEmpty else { throw OpenCodeError.emptyTranslation }
-        return translation
+    }
+
+    // Only stateless translation may replay a provider reset. A cold catalog
+    // can reject the first request before the reset occurs.
+    private func translationRetryDelay(_ error: OpenCodeError, model: ModelRef, retries: Int) async throws -> Duration {
+        if error.isProviderConnectionReset, retries < 2 {
+            return retries == 0 ? .milliseconds(600) : .milliseconds(1500)
+        }
+        guard retries == 0 else { throw error }
+        switch error {
+        case .server(404, let message) where message.contains("Model not found"):
+            guard try await models().contains(where: { $0.key == model.key }) else { throw error }
+        case .server(502, let message) where message.contains("Missing scopes: api.responses.write"):
+            guard model.providerID == "openai" else { throw error }
+        default: throw error
+        }
+        return .milliseconds(400)
     }
 
     // MARK: - Event stream

@@ -13,8 +13,14 @@ public enum OpenCodeError: Error, LocalizedError, Sendable {
     case noModels
     case emptyTranslation
 
+    var isProviderConnectionReset: Bool {
+        guard case .server(502, let message) = self else { return false }
+        return message.contains("ECONNRESET")
+    }
+
     public var errorDescription: String? {
-        switch self {
+        if isProviderConnectionReset { return "模型连接中断，请稍后重试。" }
+        return switch self {
         case .missingService: "没有找到本机 OpenCode。请打开 OpenCode 后重试。"
         case .invalidService: "OpenCode 服务地址或认证信息无效。仅支持本机的 OpenCode 2。"
         case .invalidRequest: "OpenCode 请求地址无效。"
