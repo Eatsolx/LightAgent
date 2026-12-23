@@ -92,6 +92,7 @@ struct PanelView: View {
         .tint(.blue)
         .onChange(of: layout, initial: true) { _, size in resize(size) }
         .onChange(of: assistant.pinned) { _, pinned in pinChanged(pinned) }
+        .onChange(of: assistant.appearance) { _, appearance in NSApp.appearance = appearance.native }
         .onChange(of: assistant.popover) { before, after in
             if before != nil && after == nil { assistant.focusID += 1 }
         }
@@ -153,6 +154,8 @@ struct PanelView: View {
                 "square.and.pencil", translating ? "新翻译会话  ⌘N" : "新对话  ⌘N", action: assistant.newConversation
             )
             .disabled(!translating && chat.submitting)
+            SymbolButton("gearshape", "设置  ⌘,") { assistant.popover = .settings }
+                .popover(isPresented: showing(.settings)) { SettingsView(assistant: assistant) }
             Divider().frame(height: 15).padding(.horizontal, 5)
             SymbolButton(
                 assistant.pinned ? "pin.fill" : "pin",

@@ -61,6 +61,94 @@ struct AssistantTests {
         #expect(restored.selected == .luna)
     }
 
+    @Test func defaultsAreSeparateFromTheCurrentSessionAndLastChoice() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let assistant = Assistant(client: fixture.client, defaults: fixture.defaults)
+        assistant.connect()
+        try await fixture.wait { !assistant.connecting }
+        let previous = try #require(try await fixture.client.sessions().data.first)
+        let astra = try #require(assistant.models.first { $0.key == previous.model?.key })
+        let low = astra.reference(variant: "low")
+        assistant.open(previous)
+        try await fixture.wait { !assistant.chat.loading }
+        assistant.setDefault(low, for: .chat)
+        #expect(assistant.chat.model == previous.model)
+        assistant.newChat()
+        #expect(assistant.chat.model == low)
+        assistant.choose(.luna)
+        assistant.connect()
+        try await fixture.wait { !assistant.connecting }
+        #expect(assistant.chat.model == .luna)
+        assistant.newChat()
+        #expect(assistant.selected == low)
+        assistant.setDefault(.luna, for: .translation)
+        assistant.toggleTranslation()
+        assistant.choose(low)
+        assistant.draft = "保留在原会话的草稿"
+        assistant.newTranslation()
+        #expect(assistant.selected == .luna && assistant.translations.last?.draft == "保留在原会话的草稿")
+        let restored = Assistant(client: fixture.client, defaults: fixture.defaults)
+        #expect(restored.chat.model == low && restored.translation.model == .luna)
+        restored.setDefault(nil, for: .chat)
+        restored.setDefault(nil, for: .translation)
+        let automatic = Assistant(client: fixture.client, defaults: fixture.defaults)
+        #expect(automatic.fixedModels.isEmpty)
+        #expect(automatic.chat.model == .luna && automatic.translation.model == low)
+    }
+
+    @Test func settingsPersistAndOnlyShowAvailableFavorites() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let assistant = Assistant(client: fixture.client, defaults: fixture.defaults)
+        #expect(assistant.appearance == .system && assistant.favorites.isEmpty)
+        assistant.appearance = .dark
+        assistant.favorites = [ModelRef.luna.key, "other/gpt-6-luna"]
+        let restored = Assistant(client: fixture.client, defaults: fixture.defaults)
+        restored.connect()
+        try await fixture.wait { !restored.connecting }
+        #expect(restored.appearance == .dark && restored.favorites == assistant.favorites)
+        #expect(restored.favoriteModels.map(\.key) == [ModelRef.luna.key])
+        #expect(restored.catalog.count == 2)
+        restored.favorites.removeAll()
+        restored.appearance = .light
+        let reset = Assistant(client: fixture.client, defaults: fixture.defaults)
+        #expect(reset.appearance == .light && reset.favorites.isEmpty)
+    }
+
+    @Test func fixedProviderIsNeverSilentlyReplaced() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let assistant = Assistant(client: fixture.client, defaults: fixture.defaults)
+        let removed = ModelRef(id: ModelRef.luna.id, providerID: "removed")
+        assistant.setDefault(removed, for: .chat)
+        assistant.connect()
+        try await fixture.wait { !assistant.connecting }
+        assistant.draft = "test"
+        #expect(assistant.selected == removed && !assistant.canSubmit)
+        assistant.setDefault(ModelRef(id: ModelRef.luna.id, providerID: "openai", variant: "invalid"), for: .chat)
+        #expect(assistant.selected?.variant == nil && assistant.canSubmit)
+        assistant.setDefault(nil, for: .chat)
+        #expect(assistant.selected == .luna)
+    }
+
+    @Test func selectionUsesStoredTranslationDefaultOnColdStart() async throws {
+        struct Request: Decodable { let model: ModelRef }
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let assistant = Assistant(client: fixture.client, defaults: fixture.defaults)
+        let custom = ModelRef(id: "gpt-6.3-astra", providerID: "openai", variant: "low")
+        assistant.setDefault(custom, for: .translation)
+        let restored = Assistant(client: fixture.client, defaults: fixture.defaults)
+        restored.translateSelection("Hello")
+        restored.setDefault(.luna, for: .translation)
+        try await fixture.wait { !restored.running }
+        restored.translateSelection("Good morning")
+        try await fixture.wait { !restored.running }
+        let requests = fixture.requests.filter { $0.route == "POST /api/experimental/generate/text" }
+        #expect(try requests.map { try $0.decode(Request.self).model } == [custom, .luna])
+    }
+
     @Test func shortcutDoesNotRepeatWhileHeld() {
         var actions: [GlobalShortcuts.Shortcut] = []
         let shortcuts = GlobalShortcuts { actions.append($0) }

@@ -13,7 +13,7 @@ func userMessage(_ error: Error) -> String {
 @MainActor @Observable
 final class Assistant {
     enum Mode { case chat, translation }
-    enum Popover { case history, models, effort, language }
+    enum Popover { case history, models, effort, language, settings }
     let client: OpenCodeClient
     let chat: Conversation
     // The front thread is active. Keep its draft and in-flight requests when
@@ -25,6 +25,13 @@ final class Assistant {
     var selectionHint: String?
     var needsPermission = false
     var pinned: Bool { didSet { defaults.set(pinned, forKey: "pinned") } }
+    var appearance: AppAppearance {
+        didSet { defaults.set(appearance.rawValue, forKey: "appearance") }
+    }
+    var favorites: Set<String> {
+        didSet { defaults.set(favorites.sorted(), forKey: "favoriteModels") }
+    }
+    private(set) var fixedModels: [Mode: ModelRef] = [:]
     var focusID = 0
     var connectionError: String?
     var shortcutWarning: String?
@@ -41,10 +48,14 @@ final class Assistant {
         self.client = client
         self.defaults = defaults
         self.pinned = defaults.object(forKey: "pinned") as? Bool ?? true
+        self.appearance = AppAppearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
+        self.favorites = Set(defaults.stringArray(forKey: "favoriteModels") ?? [])
         self.chat = Conversation(client: client, defaults: defaults)
         self.translations = [Translation(client: client)]
+        fixedModels[.chat] = storedModel("defaultChatModel")
+        fixedModels[.translation] = storedModel("defaultTranslationModel")
         chat.model = preferredChatModel()
-        translation.model = storedModel("translationModel") ?? .luna
+        translation.model = preferredTranslationModel()
         translation.target = TranslationTarget(rawValue: defaults.string(forKey: "target") ?? "") ?? .automatic
     }
 
@@ -54,6 +65,7 @@ final class Assistant {
 
     var isTranslation: Bool { mode == .translation }
     var catalog: [ChatModel] { isTranslation || chat.directory == nil ? models : projectModels ?? models }
+    var favoriteModels: [ChatModel] { catalog.filter { favorites.contains($0.key) } }
     var selected: ModelRef? { isTranslation ? translation.model : chat.model }
     var selectedModel: ChatModel? { catalog.first { $0.key == selected?.key } }
     var running: Bool { isTranslation ? translation.running : chat.running }
@@ -106,14 +118,22 @@ final class Assistant {
             do {
                 version = try await client.connect()
                 let available = try await client.models()
+                let fallback: ModelRef?
                 if let luna = available.first(where: { $0.key == ModelRef.luna.key }) {
-                    defaultModel = luna.reference(variant: ModelRef.luna.variant)
+                    fallback = luna.reference(variant: ModelRef.luna.variant)
                 } else {
                     let preferred = try? await client.defaultModel()
-                    defaultModel = (available.first { $0.key == preferred?.key } ?? available.first)?.reference()
+                    fallback = (available.first { $0.key == preferred?.key } ?? available.first)?.reference()
                 }
+                let wasDefault = chat.model == preferredChatModel()
+                let wasTranslationDefault = translation.model == preferredTranslationModel()
+                defaultModel = fallback
                 models = available
-                if chat.id == nil { chat.model = preferredChatModel() }
+                if chat.id == nil && !chat.submitting {
+                    let choice = chat.model.flatMap(availableModel)
+                    chat.model = wasDefault ? preferredChatModel() : choice ?? preferredChatModel()
+                }
+                if wasTranslationDefault { translation.model = preferredTranslationModel() }
                 if let directory = chat.directory { loadProjectModels(directory) }
                 if chat.id != nil { chat.reload() }
             } catch {
@@ -122,13 +142,35 @@ final class Assistant {
         }
     }
 
+    private func availableModel(_ ref: ModelRef) -> ModelRef? {
+        models.first { $0.key == ref.key }?.reference(variant: ref.variant)
+    }
+
     private func preferredChatModel() -> ModelRef? {
+        // Keep an unavailable explicit default visible so we don't silently
+        // send a message to a different provider.
+        if let fixed = fixedModels[.chat] { return availableModel(fixed) ?? fixed }
         let stored = storedModel("chatModel")
         if models.isEmpty { return stored ?? .luna }
-        if let stored, let match = models.first(where: { $0.key == stored.key }) {
-            return match.reference(variant: stored.variant)
+        return stored.flatMap(availableModel) ?? defaultModel
+    }
+
+    private func preferredTranslationModel() -> ModelRef {
+        let ref = fixedModels[.translation] ?? storedModel("translationModel") ?? .luna
+        return availableModel(ref) ?? ref
+    }
+
+    func setDefault(_ model: ModelRef?, for mode: Mode) {
+        fixedModels[mode] = model
+        let key = mode == .translation ? "defaultTranslationModel" : "defaultChatModel"
+        defaults.set(model.flatMap { try? JSONEncoder().encode($0) }, forKey: key)
+        switch mode {
+        case .chat:
+            if chat.id == nil && !chat.submitting { chat.model = preferredChatModel() }
+        case .translation:
+            // Running requests have already captured their model.
+            translation.model = preferredTranslationModel()
         }
-        return defaultModel
     }
 
     private func loadProjectModels(_ directory: String) {
@@ -236,10 +278,10 @@ final class Assistant {
     func newTranslation() {
         if !translation.isEmpty {
             let next = Translation(client: client)
-            next.model = translation.model
             next.target = translation.target
             translations.insert(next, at: 0)
         }
+        translation.model = preferredTranslationModel()
         focusTranslation()
     }
 

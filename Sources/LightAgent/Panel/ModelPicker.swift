@@ -1,30 +1,30 @@
 import SwiftUI
 import LightCore
 
-struct ModelPicker: View {
-    let assistant: Assistant
-    @State private var filter = ""
+private let providerNames = [
+    "openai": "OpenAI", "anthropic": "Anthropic", "opencode": "OpenCode",
+    "opencode-go": "OpenCode Go", "google": "Google", "llmgateway": "LLM Gateway",
+    "deepseek": "DeepSeek", "sglang": "SGLang", "openrouter": "OpenRouter",
+]
 
+struct ModelList<Row: View>: View {
+    let models: [ChatModel]
+    let preferred: String?
+    @ViewBuilder let row: (ChatModel) -> Row
+    @State private var filter = ""
     private struct Group: Identifiable {
         let id: String
         let entries: [ChatModel]
     }
 
-    private static let names = [
-        "openai": "OpenAI", "anthropic": "Anthropic", "opencode": "OpenCode",
-        "opencode-go": "OpenCode Go", "google": "Google", "llmgateway": "LLM Gateway",
-        "deepseek": "DeepSeek", "sglang": "SGLang", "openrouter": "OpenRouter",
-    ]
-
     private var groups: [Group] {
         let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
-        let models = assistant.catalog.filter { model in
+        let matches = models.filter { model in
             query.isEmpty || model.name.localizedCaseInsensitiveContains(query)
                 || model.key.localizedCaseInsensitiveContains(query)
-                || Self.names[model.providerID]?.localizedCaseInsensitiveContains(query) == true
+                || providerNames[model.providerID]?.localizedCaseInsensitiveContains(query) == true
         }
-        let grouped = Dictionary(grouping: models, by: \.providerID)
-        let preferred = assistant.selected?.providerID
+        let grouped = Dictionary(grouping: matches, by: \.providerID)
         return grouped.keys.sorted { a, b in
             if a == preferred { return true }
             if b == preferred { return false }
@@ -34,6 +34,36 @@ struct ModelPicker: View {
 
     var body: some View {
         let items = groups
+        VStack(spacing: 9) {
+            SearchBox(placeholder: "搜索模型或提供商", value: $filter)
+            if items.isEmpty {
+                EmptyMessage(title: models.isEmpty ? "尚未载入可用模型" : "没有匹配的模型")
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        ForEach(items) { group in
+                            Text(providerNames[group.id] ?? group.id)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 8).padding(.top, 9).padding(.bottom, 4)
+                            ForEach(group.entries, id: \.key) { model in
+                                row(model).help(model.key)
+                            }
+                        }
+                    }
+                    .padding(.trailing, 6)
+                }
+            }
+        }
+    }
+}
+
+struct ModelPicker: View {
+    let assistant: Assistant
+    @State private var showAll = false
+
+    var body: some View {
+        let favorites = assistant.favoriteModels
         VStack(spacing: 9) {
             HStack {
                 Text(assistant.isTranslation ? "翻译模型" : "对话模型").font(.headline)
@@ -48,37 +78,28 @@ struct ModelPicker: View {
                     .disabled(assistant.connecting)
             }
             .padding(.leading, 4)
-            SearchBox(placeholder: "搜索模型或提供商", value: $filter)
-            if items.isEmpty {
-                if assistant.connecting {
-                    ProgressView().frame(maxHeight: .infinity)
-                } else {
-                    EmptyMessage(title: assistant.catalog.isEmpty ? "尚未载入可用模型" : "没有匹配的模型")
+            if !favorites.isEmpty {
+                Picker("范围", selection: $showAll) {
+                    Text("常用").tag(false)
+                    Text("全部").tag(true)
                 }
+                .labelsHidden().pickerStyle(.segmented)
+            }
+            if assistant.connecting && assistant.catalog.isEmpty {
+                ProgressView().frame(maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 1) {
-                        ForEach(items) { group in
-                            Text(Self.names[group.id] ?? group.id)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(.leading, 8).padding(.top, 9).padding(.bottom, 4)
-                            ForEach(group.entries, id: \.key) { model in
-                                let selected = assistant.selected?.key == model.key
-                                Button {
-                                    let effort =
-                                        assistant.isTranslation
-                                        ? (assistant.selected?.variant ?? "none") : assistant.selected?.variant
-                                    assistant.choose(model.reference(variant: effort))
-                                } label: {
-                                    CheckLabel(title: model.name, selected: selected)
-                                }
-                                .buttonStyle(QuietButton(selected: selected))
-                                .help(model.key)
-                            }
-                        }
+                ModelList(
+                    models: showAll || favorites.isEmpty ? assistant.catalog : favorites,
+                    preferred: assistant.selected?.providerID
+                ) { model in
+                    let selected = assistant.selected?.key == model.key
+                    Button {
+                        let effort = assistant.selected?.variant ?? (assistant.isTranslation ? "none" : nil)
+                        assistant.choose(model.reference(variant: effort))
+                    } label: {
+                        CheckLabel(title: model.name, selected: selected)
                     }
-                    .padding(.trailing, 6)
+                    .buttonStyle(QuietButton(selected: selected))
                 }
             }
         }

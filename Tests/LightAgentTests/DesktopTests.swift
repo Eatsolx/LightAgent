@@ -8,9 +8,67 @@ import LightCore
 
 /// Opt in on a logged-in Mac. Screenshots are limited to this test's own
 /// window, and only taken if LIGHTAGENT_SCREENSHOTS specifies an output folder.
-@Suite("Desktop", .enabled(if: ProcessInfo.processInfo.environment["LIGHTAGENT_DESKTOP"] == "1"))
+@Suite("Desktop", .serialized, .enabled(if: ProcessInfo.processInfo.environment["LIGHTAGENT_DESKTOP"] == "1"))
 @MainActor
 struct DesktopTests {
+    @Test(.timeLimit(.minutes(1)))
+    func settingsAndAppearance() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        let previous = NSApp.appearance
+        defer { NSApp.appearance = previous }
+        let assistant = Assistant(client: fixture.client, defaults: fixture.defaults)
+        let panel = PanelController(assistant: assistant, defaults: fixture.defaults)
+        let window = panel.window
+        defer { panel.hide(restore: false) }
+        panel.show()
+        try await fixture.wait { !assistant.connecting }
+        assistant.appearance = .light
+        assistant.draft = "保留草稿"
+        assistant.open(try #require(try await fixture.client.sessions().data.first))
+        try await fixture.wait { !assistant.chat.loading }
+        try await settle()
+        let lightWeb: WKWebView = try #require(descendant(of: window.contentView))
+        try await waitForWeb(lightWeb, expected: 4)
+        let query = "matchMedia('(prefers-color-scheme: dark)').matches"
+        #expect(try await lightWeb.evaluateJavaScript(query) as? Bool == false)
+        let shortcut = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                characters: ",", charactersIgnoringModifiers: ",", isARepeat: false, keyCode: 43))
+        let existing = Set(NSApp.windows.filter(\.isVisible).map(\.windowNumber))
+        window.sendEvent(shortcut)
+        try await settle()
+        #expect(assistant.popover == .settings)
+        let popover = try #require(
+            NSApp.windows.first {
+                $0.isVisible && !existing.contains($0.windowNumber) && $0.frame.width > 380
+            })
+        try await snapshot(popover, "settings-light")
+        assistant.setDefault(.luna, for: .translation)
+        assistant.setDefault(assistant.chat.model, for: .chat)
+        assistant.favorites.insert(ModelRef.luna.key)
+        assistant.appearance = .dark
+        try await settle()
+        let darkWeb: WKWebView = try #require(descendant(of: window.contentView))
+        try await waitForWeb(darkWeb, expected: 4)
+        #expect(try await darkWeb.evaluateJavaScript(query) as? Bool == true)
+        #expect(popover.isVisible && popover.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+        try await snapshot(popover, "settings-dark")
+        assistant.popover = nil
+        try await settle()
+        try await snapshot(window, "settings-chat")
+        try await showPopover(.models, name: "favorites", assistant: assistant, parent: window)
+        assistant.appearance = .system
+        try await settle()
+        #expect(NSApp.appearance == nil)
+        assistant.newChat()
+        #expect(assistant.draft == "保留草稿")
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func floatingPanelAndWebKit() async throws {
         let fixture = try Fixture()
@@ -461,8 +519,8 @@ struct DesktopTests {
             let target = hit(x: x)
             #expect(target is WindowHandle.Handle, "Expected a drag handle at \(x), got \(String(describing: target))")
         }
-        // No drag overlay over history, new chat, pin, close or the editor.
-        for offset: CGFloat in [142, 107, 61, 28] {
+        // No drag overlay over history, new chat, settings, pin or close.
+        for offset: CGFloat in [175, 142, 107, 61, 28] {
             let target = try #require(hit(x: window.frame.width - offset))
             #expect(!(target is WindowHandle.Handle), "Control obscured at \(offset)")
         }

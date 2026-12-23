@@ -38,6 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.appearance = assistant.appearance.native
         UserDefaults.standard.register(defaults: ["selectionBubble": true])
         installEditMenu()
         NSApp.servicesProvider = self
@@ -116,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !shortcuts.failed.isEmpty { item("重新注册快捷键", #selector(registerShortcuts)) }
         item("重置窗口位置和大小", #selector(resetPosition))
         menu.addItem(.separator())
+        item("设置…     ⌘,", #selector(settings))
         item(updates.menuTitle, #selector(checkForUpdates), help: "从 GitHub Releases 检查 LightAgent 更新")
         item("退出 LightAgent", #selector(quit))
     }
@@ -148,6 +150,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         assistant.popover = .history
     }
     @objc private func pin() { assistant.pinned.toggle() }
+    @objc private func settings() {
+        panel.show()
+        assistant.popover = .settings
+    }
     @objc private func toggleToolAccess() { assistant.chat.automaticToolAccess.toggle() }
     @objc private func reconnect() { assistant.connect(); panel.show() }
     @objc private func resetPosition() { panel.resetPosition(); panel.show() }

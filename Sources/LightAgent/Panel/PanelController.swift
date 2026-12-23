@@ -39,7 +39,7 @@ final class FloatingPanel: NSPanel {
             }
             let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
             if let key = event.charactersIgnoringModifiers?.lowercased() {
-                if mods == .command && ["w", "n", "k", "t", "q", "o"].contains(key) {
+                if mods == .command && ["w", "n", "k", "t", "q", "o", ","].contains(key) {
                     command?(key)
                     return
                 }
@@ -156,6 +156,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         case "q": NSApp.terminate(nil)
         case "n": assistant.newConversation()
         case "o": chooseFiles()
+        case ",": assistant.popover = .settings
         case "k":
             guard assistant.isTranslation || !assistant.chat.submitting else { return }
             assistant.popover = assistant.popover == .history ? nil : .history
